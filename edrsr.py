@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 3.7 (28.11.2026): чесний User-Agent «edrsr.py/<версія> (+github)» замість імітації
+Автор: В'ячеслав Плескач. Версія 3.8 (01.12.2026): скрипт більше не встановлює пакети сам — за відсутності пакета
+зупиняється й називає команду встановлення (залежності ставляться явним окремим кроком, див. README). Версія 3.7 (28.11.2026): чесний User-Agent «edrsr.py/<версія> (+github)» замість імітації
 браузера; сертифікати — лише зі стандартних SSL_CERT_FILE / REQUESTS_CA_BUNDLE (службові файли середовища напряму не
 читаються); повідомлення про домен, заблокований проксі, — «не обходити, повідомити користувачу». Версія 3.6 (27.11.2026): у режимі --dzherelo auto архів кожного року береться зі свіжішого з двох
 джерел — сайту ДСА або data.gov.ua (портал — лише якщо його архів новіший за архів ДСА більш ніж на 12 год, бо зазвичай
@@ -56,7 +57,7 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
 import argparse, csv, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '3.7'
+VERSION = '3.8'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -95,8 +96,8 @@ def need(mod, pkg=None):
     try:
         return __import__(mod)
     except ImportError:
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', pkg or mod], check=True)
-        return __import__(mod)
+        sys.exit(f'Немає пакета «{pkg or mod}». Встановіть залежності окремою командою:\n'
+                 f'  python3 -m pip install -q --break-system-packages duckdb striprtf openpyxl pypdf')
 
 
 def this_year():
