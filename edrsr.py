@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 3.8 (01.12.2026): скрипт більше не встановлює пакети сам — за відсутності пакета
+Автор: В'ячеслав Плескач. Версія 3.9 (01.12.2026): кеш ~/.cache/edrsr безпечний для одночасних запусків (кілька вибірок,
+карток справи чи чатів в одному середовищі): підготовка теки року (завантаження архіву, розпаковування, parquet) іде під
+файловим замком x<рік>.lock, після замка кеш перевіряється ще раз, тож архів завантажує лише один процес, а інші беруть
+готовий; тимчасові архів і тека мають унікальні назви (.<pid>), стара тека року замінюється атомарно; індекс префіксів
+записується через тимчасовий файл. Раніше паралельні запуски спільно писали в x<рік>.new і edrsr_data_<рік>.zip і падали
+з FileNotFoundError. Версія 3.8 (01.12.2026): скрипт більше не встановлює пакети сам — за відсутності пакета
 зупиняється й називає команду встановлення (залежності ставляться явним окремим кроком, див. README). Версія 3.7 (28.11.2026): чесний User-Agent «edrsr.py/<версія> (+github)» замість імітації
 браузера; сертифікати — лише зі стандартних SSL_CERT_FILE / REQUESTS_CA_BUNDLE (службові файли середовища напряму не
 читаються); повідомлення про домен, заблокований проксі, — «не обходити, повідомити користувачу». Версія 3.6 (27.11.2026): у режимі --dzherelo auto архів кожного року береться зі свіжішого з двох
@@ -52,12 +57,12 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
     (ті самі набори того самого розпорядника), якщо архів порталу новіший за архів ДСА більш ніж на 12 год чи ДСА не
     відповідає; після збою 19.11.2026 портал може віддавати застарілі архіви. --dzherelo dsa — лише ДСА; --dzherelo portal — лише портал. Архіви edrsr_data_РРРР.zip
     можна також покласти в теку і передати --local <тека>.
-Залежності (ставляться самі): duckdb, striprtf, openpyxl, pypdf; для PDF — LibreOffice (soffice).
+Залежності (ставляться окремим кроком, див. README): duckdb, striprtf, openpyxl, pypdf; для PDF — LibreOffice (soffice).
 """
-import argparse, csv, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
+import argparse, contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '3.8'
+VERSION = '3.9'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -267,10 +272,33 @@ def download(url, z, year, where):
     log(f'[{year}] завантажено за {time.time() - t:.0f} с')
 
 
+@contextlib.contextmanager
+def year_lock(year):
+    """3.9: файловий замок на теку року в кеші — одночасні запуски чекають, а не готують теку разом.
+    Замок знімає система і після аварійного завершення процесу."""
+    os.makedirs(CACHE, exist_ok=True)
+    with open(os.path.join(CACHE, f'x{year}.lock'), 'w') as lf:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f'[{year}] чекаю: теку року в кеші готує інший процес…')
+            fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def cached_stamp(d):
+    st = os.path.join(d, '.stamp')
+    return open(st).read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
+
+
 def build_year(zpath, d, stamp, year):
-    """Розпаковує архів, переводить documents.csv у parquet (швидкі повторні запити, менше місця) і видаляє CSV."""
+    """Розпаковує архів, переводить documents.csv у parquet (швидкі повторні запити, менше місця) і видаляє CSV.
+    Викликати лише під year_lock(year)."""
     duckdb = need('duckdb')
-    tmp = d + '.new'
+    tmp = f'{d}.new.{os.getpid()}'
     shutil.rmtree(tmp, ignore_errors=True)
     with zipfile.ZipFile(zpath) as zf:
         zf.extractall(tmp)
@@ -281,8 +309,11 @@ def build_year(zpath, d, stamp, year):
                     TO '{tmp}/documents.parquet' (FORMAT parquet, COMPRESSION zstd)""")
     os.remove(src)
     open(os.path.join(tmp, '.stamp'), 'w').write(stamp)
-    shutil.rmtree(d, ignore_errors=True)
+    old = f'{d}.old.{os.getpid()}'
+    if os.path.exists(d):
+        os.replace(d, old)      # стару теку відсуваємо, нову ставимо одним перейменуванням
     os.replace(tmp, d)
+    shutil.rmtree(old, ignore_errors=True)
     log(f'[{year}] підготовлено за {time.time() - t:.0f} с')
 
 
@@ -290,8 +321,7 @@ def year_dir(year, local=None):
     """→ (тека року з documents.parquet і довідниками, опис джерела)."""
     os.makedirs(CACHE, exist_ok=True)
     d = os.path.join(CACHE, f'x{year}')
-    st = os.path.join(d, '.stamp')
-    cached = open(st).read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
+    cached = cached_stamp(d)
     if local:
         zs = glob.glob(os.path.join(local, '**', f'edrsr_data_{year}*.zip'), recursive=True)
         if zs:
@@ -299,12 +329,14 @@ def year_dir(year, local=None):
             stamp = f'local:{os.path.basename(z)}:{os.path.getsize(z)}:{int(os.path.getmtime(z))}'
             label = f'локальний архів {os.path.basename(z)} (файл від {time.strftime("%d.%m.%Y", time.localtime(os.path.getmtime(z)))})'
             if cached != stamp:
-                log(f'[{year}] локальний архів {z}')
-                build_year(z, d, stamp, year)
+                with year_lock(year):
+                    if cached_stamp(d) != stamp:    # поки чекали замка, теку міг підготувати інший процес
+                        log(f'[{year}] локальний архів {z}')
+                        build_year(z, d, stamp, year)
             return d, label
     global PORTAL_DOWN
     errs, cands = [], []
-    z = os.path.join(CACHE, f'edrsr_data_{year}.zip')
+    z = os.path.join(CACHE, f'edrsr_data_{year}.zip.{os.getpid()}')
     # 3.6: у режимі auto — свіжіший із двох джерел. Основне — сайт ДСА; архів data.gov.ua береться, лише якщо він
     # новіший за архів ДСА більш ніж на SVIZHIST_H годин (портал зазвичай віддзеркалює ДСА з запізненням, тож
     # дрібна різниця в часі — та сама версія) або якщо ДСА не відповідає.
@@ -345,9 +377,14 @@ def year_dir(year, local=None):
         try:
             if cached == c['stamp']:
                 return d, c['label']
-            download(c['url'], z, year, c['where'])
-            build_year(z, d, c['stamp'], year)
-            os.remove(z)
+            with year_lock(year):
+                if cached_stamp(d) != c['stamp']:    # поки чекали замка, архів міг завантажити інший процес
+                    try:
+                        download(c['url'], z, year, c['where'])
+                        build_year(z, d, c['stamp'], year)
+                    finally:
+                        if os.path.exists(z):
+                            os.remove(z)
             return d, c['label']
         except Exception as e:
             errs.append(f'{"сайт ДСА" if c["dz"] == "dsa" else "data.gov.ua"} (завантаження): {str(e)[:100]}')
@@ -430,11 +467,13 @@ def cmd_courts(a):
     idx = os.path.join(CACHE, f'prefiksy_{year}.tsv')
     if not os.path.exists(idx) or os.path.getmtime(idx) < os.path.getmtime(os.path.join(d, '.stamp')):
         log('Обчислюю префікси номерів справ за судами (один раз на рік архіву)…')
+        idx_tmp = f'{idx}.{os.getpid()}'
         con.execute(f"""COPY (WITH p AS (SELECT court_code, split_part(cause_num,'/',1) pre, count(*) n
                               FROM read_parquet('{d}/documents.parquet') WHERE regexp_matches(cause_num,'^\\d{{3}}/') GROUP BY 1,2),
                          t AS (SELECT court_code, sum(n) tot FROM p GROUP BY 1)
                     SELECT court_code, pre, round(100.0*n/tot,1) share FROM p JOIN t USING(court_code)
-                    QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC)=1) TO '{idx}' (DELIMITER '\t', HEADER)""")
+                    QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC)=1) TO '{idx_tmp}' (DELIMITER '\t', HEADER)""")
+        os.replace(idx_tmp, idx)
     con.execute(f"CREATE TABLE pref AS SELECT * FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)")
     w, notes = [], []
     if a.name:
