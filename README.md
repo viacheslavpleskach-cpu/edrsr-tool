@@ -24,3 +24,12 @@ cd ~ && python3 -I ~/edrsr_tool/edrsr.py --help
 
 Єдина копія скрипта: її використовують скіл «edrsr-court-decisions» і інструменти проєкту «СДІ»
 (`sdi-tools/get.sh` завантажує його як `edrsr_vybirka.py`). Зміни вносити лише тут.
+
+## Скіл для Claude
+
+Скіл «edrsr-court-decisions» містить `edrsr.py` у теці `scripts/`: у чатах скрипт запускають з теки скіла, репозиторій не клонують.
+
+- `skil/SKILL.md` і `skil/CHANGELOG.md` — текст скіла. Змінювати тут, а не карткою в чаті: під час збирання ZIP текст береться звідси.
+- `skil/zibraty.sh` — збирає ZIP скіла: `bash skil/zibraty.sh <тека для результату>`.
+- GitHub Actions (`.github/workflows/skil.yml`) після push у main збирає ZIP і публікує його в Releases, якщо вміст скіла змінився. Свіжий архів: https://github.com/viacheslavpleskach-cpu/edrsr-tool/releases/latest/download/edrsr-court-decisions.zip
+- Встановити: claude.ai → Customize → Skills → Upload a skill, підтвердити заміну. Сам репозиторій скіл у Claude не оновлює — цей крок ручний.
