@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Збирає ZIP скіла «edrsr-court-decisions»: SKILL.md, CHANGELOG.md і scripts/edrsr.py.
 # Автор: В'ячеслав Плескач
-# Запуск: bash skil/zibraty.sh <тека для результату>
+# Запуск: bash skil/zibraty.sh <тека для результату> [--onovyty-plahin]
+# Джерело тексту — plugins/edrsr-court-decisions/skills/edrsr-court-decisions/ (та сама тека — скіл плагіна).
 # Результат: <тека>/edrsr-court-decisions.zip, edrsr-court-decisions.kliuch (ключ вмісту), edrsr-court-decisions.versiia.txt (з чого зібрано).
 set -euo pipefail
 NAZVA="edrsr-court-decisions"
@@ -11,9 +12,20 @@ OUT="$(cd "$1" && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 S="$TMP/$NAZVA"
 komit() { git -C "$1" log -1 --format='%h від %ad — %s' --date=format:%d.%m.%Y; }
-mkdir -p "$S/scripts"
-cp "$KORIN/skil/SKILL.md" "$KORIN/skil/CHANGELOG.md" "$S/"
-cp "$KORIN/edrsr.py" "$S/scripts/"
+# Текст скіла — у теці плагіна; scripts/edrsr.py там — копія кореневого edrsr.py і має з ним збігатися.
+PL="$KORIN/plugins/$NAZVA/skills/$NAZVA"
+if ! cmp -s "$KORIN/edrsr.py" "$PL/scripts/edrsr.py"; then
+  if [ "${2:-}" = "--onovyty-plahin" ]; then
+    cp "$KORIN/edrsr.py" "$PL/scripts/edrsr.py"
+    echo "Копію edrsr.py у плагіні оновлено — закомітити її разом зі зміною (і підняти version у plugin.json)."
+  else
+    echo "Помилка: plugins/$NAZVA/skills/$NAZVA/scripts/edrsr.py відрізняється від edrsr.py." >&2
+    echo "Запустіть: bash skil/zibraty.sh <тека> --onovyty-plahin, підніміть version у plugin.json і закомітьте." >&2
+    exit 1
+  fi
+fi
+mkdir -p "$S"
+cp -r "$PL/." "$S/"
 VERSIIA="edrsr-tool: коміт $(komit "$KORIN")"
 ( cd "$TMP" && find "$NAZVA" -type f -print0 | xargs -0 sha256sum ) > "$TMP/vmist.txt"
 

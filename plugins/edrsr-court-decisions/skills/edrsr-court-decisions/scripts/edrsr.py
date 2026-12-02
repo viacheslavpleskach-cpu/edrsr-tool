@@ -1,0 +1,1074 @@
+#!/usr/bin/env python3
+"""ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
+
+Автор: В'ячеслав Плескач. Версія 3.9 (01.12.2026): кеш ~/.cache/edrsr безпечний для одночасних запусків (кілька вибірок,
+карток справи чи чатів в одному середовищі): підготовка теки року (завантаження архіву, розпаковування, parquet) іде під
+файловим замком x<рік>.lock, після замка кеш перевіряється ще раз, тож архів завантажує лише один процес, а інші беруть
+готовий; тимчасові архів і тека мають унікальні назви (.<pid>), стара тека року замінюється атомарно; індекс префіксів
+записується через тимчасовий файл. Раніше паралельні запуски спільно писали в x<рік>.new і edrsr_data_<рік>.zip і падали
+з FileNotFoundError. Версія 3.8 (01.12.2026): скрипт більше не встановлює пакети сам — за відсутності пакета
+зупиняється й називає команду встановлення (залежності ставляться явним окремим кроком, див. README). Версія 3.7 (28.11.2026): чесний User-Agent «edrsr.py/<версія> (+github)» замість імітації
+браузера; сертифікати — лише зі стандартних SSL_CERT_FILE / REQUESTS_CA_BUNDLE (службові файли середовища напряму не
+читаються); повідомлення про домен, заблокований проксі, — «не обходити, повідомити користувачу». Версія 3.6 (27.11.2026): у режимі --dzherelo auto архів кожного року береться зі свіжішого з двох
+джерел — сайту ДСА або data.gov.ua (портал — лише якщо його архів новіший за архів ДСА більш ніж на 12 год, бо зазвичай
+він віддзеркалює ДСА з запізненням; одна додаткова перевірка метаданих порталу на рік). Версія 3.5.1 (27.11.2026): команда check перевіряє спершу сайт ДСА (основне джерело архівів), потім
+data.gov.ua (резерв) і за недоступності ДСА попереджає, що архіви порталу можуть бути застарілими. Версія 3.5 (27.11.2026): основне джерело архівів — сайт ДСА, data.gov.ua — резерв (портал після
+збою 19.11.2026 відповідає, але віддає edrsr_data_2026.zip від 15.11.2026, а ДСА оновлює архів щодня). Версія 3.4 (26.11.2026): значення фільтрів у SQL екрануються — апостроф у --judge-like
+(«Дем'ян»), --case, --kind, --form, --cat, --instance, --code, --prefix більше не дає помилки SQL; річні архіви
+об'єднуються за назвами колонок (UNION ALL BY NAME), а не за їх порядком — інший порядок чи склад колонок у старих
+архівах не зсуне значення між полями.
+3.3 (26.11.2026): суд знаходиться і за назвою до перейменування за Законом № 4273-IX
+(«Малиновський районний суд міста Одеси» → «Хаджибейський…»: у довідниках усіх річних архівів лишилися тільки нинішні
+назви); у назві суду «м.» і «міста» та різні апострофи рівнозначні (--court-name і courts --name).
+3.2 (25.11.2026): у номері справи відкидається лише літерний суфікс (-к, -ц, -а…), а не все
+після останнього дефіса («10/б-711» більше не збігається з «10/б-743»); дати --from/--to — РРРР-ММ-ДД або ДД.ММ.РРРР,
+інший формат — помилка (раніше мовчки 0 документів); grep завжди перезаписує <out>.docs.tsv; попередження, якщо той
+самий запис ПІБ судді знайдено в кількох судах; назва суду шукається в довіднику найновішого року.
+3.1 (20.11.2026): резервне джерело архівів — сайт ДСА court.gov.ua/opendata.
+
+Команди:
+  check   — перевірити, чи доступні з цього середовища портал data.gov.ua, сайт ДСА і сервер текстів od.reyestr.court.gov.ua
+  courts  — знайти код суду ЄДРСР за назвою, кодом або префіксом номера справи (напр. 640 → ОАСК)
+  meta    — відбір метаданих (суд, суддя в будь-якому записі ПІБ, вид, форма, інстанція, категорія, справа, дати) → TSV
+  doc     — рішення за doc_id або посиланням reyestr.court.gov.ua/Review/<id> → TSV
+  texts   — паралельне завантаження RTF за TSV і перетворення в TXT
+  grep    — пошук за регулярним виразом у завантажених текстах → TSV збігів з фрагментами (+ відфільтрований TSV)
+  report  — реєстр Excel і зведений PDF (із закладками) за TSV
+  all     — meta → texts → report однією командою
+
+Приклади:
+  python3 edrsr.py check
+  python3 edrsr.py courts --name "Печерський"
+  python3 edrsr.py meta --years 2020-2026 --case "757/28368/24-к" --out sprava.tsv
+  python3 edrsr.py meta --years 2025-2026 --court-name "Печерський районний" --judge "Вовк Сергій Володимирович" \\
+      --kind 2 --form 5 --from 2025-01-01 --to 2026-10-31 --out vovk.tsv
+  python3 edrsr.py doc --id https://reyestr.court.gov.ua/Review/133055529 --out doc.tsv
+  python3 edrsr.py texts --in vovk.tsv --dir texts --keep-rtf
+  python3 edrsr.py grep --in vovk.tsv --dir texts --pattern "скарг\\w* на постанову" --out hits.tsv
+  python3 edrsr.py report --in hits.tsv.docs.tsv --dir texts --xlsx reiestr.xlsx --pdf rishennia.pdf
+  python3 edrsr.py all --years 2025-2026 --case "761/7012/25" --name sprava_761_7012_25
+
+Важливо:
+  * Річні архіви групуються за роком НАДХОДЖЕННЯ до реєстру (receipt_date), а не ухвалення: --years має охоплювати
+    роки від відкриття провадження до поточного (рішення кінця грудня потрапляють у наступний рік).
+  * Код суду ЄДРСР (court_code, 4 знаки, напр. 2606) ≠ префікс номера справи (3 знаки, напр. 757). Команда courts показує обидва.
+  * Джерело й дату даних за кожен рік скрипт пише у <out>.dzherela.txt.
+  * Джерело архівів: типово (--dzherelo auto) — свіжіший із двох: сайт ДСА (основне, оновлюється щодня) або data.gov.ua
+    (ті самі набори того самого розпорядника), якщо архів порталу новіший за архів ДСА більш ніж на 12 год чи ДСА не
+    відповідає; після збою 19.11.2026 портал може віддавати застарілі архіви. --dzherelo dsa — лише ДСА; --dzherelo portal — лише портал. Архіви edrsr_data_РРРР.zip
+    можна також покласти в теку і передати --local <тека>.
+Залежності (ставляться окремим кроком, див. README): duckdb, striprtf, openpyxl, pypdf; для PDF — LibreOffice (soffice).
+"""
+import argparse, contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
+from concurrent.futures import ThreadPoolExecutor
+
+VERSION = '3.9'
+AUTHOR = "В'ячеслав Плескач"
+UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
+SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
+# Ідентифікатори наборів «Єдиний державний реєстр судових рішень за РРРР рік» на data.gov.ua (перевірено 05.11.2026).
+PORTAL = {2006: 'a0c5d4c8-ae68-48b0-87c2-e4548b7774d4', 2007: 'dedce089-cf4b-4adf-97dc-1c5152080d05', 2008: '5d93b552-2049-43c2-b9a4-32e54653c7e6',
+          2009: 'dc344166-85f7-4278-bae3-e33331c58029', 2010: '2fd047e6-35ff-4bf1-88f7-99b5261a9e7f', 2011: '7e9ea7cc-fec1-45d7-8ebe-c0f3d3e406a6',
+          2012: 'e3c22d72-6827-4ad6-888d-5da637f91dd1', 2013: '3bc24b95-1f9e-41d6-bffa-c57088474e4a', 2014: 'e5c3c05a-61f5-4422-a41b-82dff1f71856',
+          2015: '3951f2eb-a35b-4b35-a305-7afe471a9bca', 2016: '66169489-8877-48ae-a061-9eb91852876b', 2017: 'a7a72086-8b58-478d-b84b-eaa27d06ae9f',
+          2018: 'd2c2af31-cc4e-4a85-9f35-be4dba2354c2', 2019: '1c13f2f1-8bc4-41d4-81dc-ea4527fa73de', 2020: '83f1292d-43c9-43b8-8f89-aa2f3d14fd3a',
+          2021: 'bcffb3ae-8e4f-4443-8058-d525257ab69e', 2022: '42c195b3-b915-4000-934a-7741825d1812', 2023: 'e0f2c66a-f773-442e-afcd-569be6a36c82',
+          2024: '1a6b5c08-0879-4387-8878-ac0027494274', 2025: '2a95ae17-ed46-42ae-ad66-dd9b7a727bb7', 2026: '16ab7f06-7414-405f-8354-0a492475272d'}
+API = os.environ.get('EDRSR_PORTAL_API', 'https://data.gov.ua/api/3/action/')
+# Сторінки наборів «Єдиний державний реєстр судових рішень за РРРР рік» на сайті ДСА: https://dsa.court.gov.ua/dsa/inshe/oddata/<N>/
+# (перевірено 20.11.2026; для 2022–2026 ідентифікатори наборів збігаються з PORTAL). Дублікати 2018–2019 (404, 405, 407, 416)
+# не оновлюються з 26.06.2026 — не використовувати. Набору 2025 (879) немає в пошуковому каталозі ДСА, тому номери вшито.
+DSA = {2006: 11, 2007: 12, 2008: 13, 2009: 29, 2010: 24, 2011: 25, 2012: 26, 2013: 30, 2014: 31, 2015: 32, 2016: 33,
+       2017: 34, 2018: 160, 2019: 350, 2020: 541, 2021: 680, 2022: 763, 2023: 826, 2024: 829, 2025: 879, 2026: 7636}
+DSA_HOST = os.environ.get('EDRSR_DSA_HOST', 'https://dsa.court.gov.ua')
+SOURCE = 'auto'          # auto | portal | dsa (--dzherelo)
+PORTAL_DOWN = None       # причина, якщо портал уже не відповів у цьому запуску (щоб не чекати на кожен рік)
+TEXT_HOST = 'https://od.reyestr.court.gov.ua/'
+CACHE = os.environ.get('EDRSR_CACHE', os.path.expanduser('~/.cache/edrsr'))
+DICTS = ('courts.csv', 'judgment_forms.csv', 'justice_kinds.csv', 'cause_categories.csv', 'regions.csv', 'instances.csv')
+
+
+def sq(v):
+    """Рядковий літерал SQL з екрануванням апострофа (3.4)."""
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def need(mod, pkg=None):
+    try:
+        return __import__(mod)
+    except ImportError:
+        sys.exit(f'Немає пакета «{pkg or mod}». Встановіть залежності окремою командою:\n'
+                 f'  python3 -m pip install -q --break-system-packages duckdb striprtf openpyxl pypdf')
+
+
+def this_year():
+    return time.localtime().tm_year
+
+
+def parse_years(s):
+    y1, _, y2 = s.partition('-')
+    try:
+        ys = list(range(int(y1), int(y2 or y1) + 1))
+    except ValueError:
+        ys = []
+    if not ys:
+        sys.exit(f'--years «{s}»: потрібно рік або проміжок за зростанням, напр. 2025 або 2023-2026.')
+    return ys
+
+
+def iso_date(s, name):
+    """РРРР-ММ-ДД або ДД.ММ.РРРР → РРРР-ММ-ДД (дати в архіві порівнюються як рядки)."""
+    import datetime as dt
+    for f in ('%Y-%m-%d', '%d.%m.%Y'):
+        try:
+            return dt.datetime.strptime(s.strip(), f).date().isoformat()
+        except ValueError:
+            pass
+    sys.exit(f'{name}: не розпізнано дату «{s}» (потрібно РРРР-ММ-ДД або ДД.ММ.РРРР).')
+
+
+def ssl_ctx():
+    # Лише стандартні змінні середовища; службові файли середовища виконання не читаємо напряму.
+    for p in (os.environ.get('SSL_CERT_FILE'), os.environ.get('REQUESTS_CA_BUNDLE')):
+        if p and os.path.exists(p):
+            return ssl.create_default_context(cafile=p)
+    return None
+
+
+def http_get(url, timeout=60):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}), timeout=timeout, context=ssl_ctx()).read()
+
+
+# ---------------------------------------------------------------- check
+def probe(url, timeout=25):
+    t = time.time()
+    try:
+        http_get(url, timeout)
+        return True, f'{time.time() - t:.1f} с'
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 405, 407) and 'proxy' in str(e.headers).lower():
+            return False, f'HTTP {e.code} від проксі середовища — домен не дозволено; не обходити, повідомити користувачу'
+        # 403/429 від самого сайту (напр. захист Cloudflare під час збою data.gov.ua) — теж недоступність
+        return (e.code in (400, 404)), f'HTTP {e.code}' + (' — сайт відмовляє в доступі' if e.code in (401, 403, 429) else '')
+    except Exception as e:
+        return False, str(e)[:120]
+
+
+def cmd_check(a):
+    tests = [('Сайт ДСА court.gov.ua (основне джерело архівів)', f'{DSA_HOST}/open_data_json.php?json={DSA[max(DSA)]}'),
+             ('Портал data.gov.ua (резервне джерело архівів)', API + 'package_show?id=' + PORTAL[max(PORTAL)]),
+             ('Сервер текстів od.reyestr.court.gov.ua (RTF)', TEXT_HOST)]
+    ok_all, res = True, []
+    for name, url in tests:
+        ok, info = probe(url)
+        ok_all &= ok
+        res.append(ok)
+        log(f'{"OK " if ok else "НЕМАЄ"}  {name}: {info}')
+    if not tests or ok_all:
+        log('Усе доступно: можна працювати.')
+        return
+    if res[0] and res[2]:
+        log('\nПортал data.gov.ua недоступний, але сайт ДСА (основне джерело) працює — можна працювати.')
+        return
+    if res[1] and res[2]:
+        log('\nСайт ДСА недоступний: архіви братимуться з data.gov.ua автоматично — можна працювати, але архіви порталу\n'
+            'можуть бути застарілими (дату кожного року див. у <out>.dzherela.txt).')
+        return
+    log('\nЩо робити, якщо щось недоступно:\n'
+        '  * сайт ДСА і data.gov.ua обидва недоступні → вибірка неможлива без архівів. Варіанти: (1) дозволити домени court.gov.ua,\n'
+        '    dsa.court.gov.ua, data.gov.ua і od.reyestr.court.gov.ua у мережевих налаштуваннях виконання коду; (2) завантажити\n'
+        '    edrsr_data_РРРР.zip із сайту ДСА чи data.gov.ua вручну, прикріпити в чат і запускати з --local <тека>; (3) для кількох рішень — відкрити\n'
+        '    reyestr.court.gov.ua у браузері користувача (Claude in Chrome).\n'
+        '  * Заблоковано лише od.reyestr → метадані працюють, а тексти — тільки через браузер або вручну.')
+    sys.exit(2)
+
+
+# ---------------------------------------------------------------- архіви
+def portal_pkg(year, quick=False):
+    """quick — одна спроба без 15 с очікування (коли портал лише звіряється з ДСА)."""
+    def get(u):
+        for att in range(1 if quick else 2):
+            try:
+                return json.loads(http_get(u, 60))['result']
+            except Exception:
+                if att == 0:
+                    time.sleep(15)
+        raise IOError('data.gov.ua не відповідає')
+    if year in PORTAL:
+        return get(API + 'package_show?id=' + PORTAL[year])
+    q = urllib.parse.quote(f'Єдиний державний реєстр судових рішень за {year} рік')
+    for p in sorted(get(API + f'package_search?q={q}&rows=20')['results'], key=lambda p: p['metadata_modified'], reverse=True):
+        if any(r['name'] == f'edrsr_data_{year}.zip' for r in p['resources']):
+            return p
+    raise LookupError(f'На data.gov.ua не знайдено набору ЄДРСР за {year} рік')
+
+
+def dsa_page_no(year):
+    """Номер сторінки набору на сайті ДСА: вшитий або з каталогу (для нових років)."""
+    if year in DSA:
+        return DSA[year]
+    data = urllib.parse.urlencode({'sEcho': 1, 'iColumns': 4, 'iDisplayStart': 0, 'iDisplayLength': 1000, 'iSortCol_0': 3,
+                                   'sSortDir_0': 'desc', 'q_ver': 'arbitr', 'date': '~', 'sSearch': '', 'court': ''}).encode()
+    req = urllib.request.Request(DSA_HOST + '/opendata_data.php', data=data, headers={
+        'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest',
+        'Referer': DSA_HOST + '/dsa/inshe/oddata/', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'})
+    rows = json.loads(urllib.request.urlopen(req, timeout=120, context=ssl_ctx()).read())['aaData']
+    hits = [int(m.group(1)) for r in rows if re.match(rf'Єдиний державний реєстр судових рішень за {year} рік\.', r[0])
+            for m in [re.search(r'oddata/(\d+)', r[4])] if m]
+    if not hits:
+        raise LookupError(f'На сайті ДСА не знайдено набору ЄДРСР за {year} рік (каталог: {DSA_HOST}/dsa/inshe/oddata/)')
+    return max(hits)
+
+
+def utc_ts(s):
+    """Час версії → секунди UTC: HTTP-дата (Last-Modified ДСА) або ISO без зони (data.gov.ua, UTC); None, якщо не розібрано."""
+    import email.utils, datetime as _dt
+    if not s:
+        return None
+    try:
+        if s[:4].isdigit():
+            return _dt.datetime.fromisoformat(s[:19]).replace(tzinfo=_dt.timezone.utc).timestamp()
+        return email.utils.parsedate_to_datetime(s).timestamp()
+    except Exception:
+        return None
+
+
+def kyiv(ts):
+    return time.strftime('%d.%m.%Y %H:%M', time.localtime(ts)) if ts else '?'
+
+
+def dsa_resource(year):
+    """→ (URL архіву, позначка версії, дата оновлення ДД.ММ.РРРР, номер набору, час версії UTC) з паспорта набору ДСА і заголовків файлу."""
+    n = dsa_page_no(year)
+    pas = json.loads(http_get(f'{DSA_HOST}/open_data_json.php?json={n}', 60))
+    files = {k: v for f in pas.get('Файли', []) for k, v in f.items()}
+    url = files.get(f'edrsr_data_{year}.zip') or next((v for k, v in files.items() if k.endswith('.zip')), None)
+    if not url:
+        raise LookupError(f'У паспорті набору ДСА {n} немає архіву за {year} рік')
+    h = urllib.request.urlopen(urllib.request.Request(url, method='HEAD', headers={'User-Agent': UA}),
+                               timeout=60, context=ssl_ctx()).headers
+    size = int(h.get('Content-Length') or 0)
+    if size < 100000:
+        raise IOError(f'архів ДСА за {year} рік порожній або битий ({size} байт): {url}')
+    import email.utils
+    lm = h.get('Last-Modified', '')
+    try:
+        day = time.strftime('%d.%m.%Y', time.localtime(email.utils.parsedate_to_datetime(lm).timestamp()))
+    except Exception:
+        day = '?'
+    return url, f'dsa:{n}:{lm}:{h.get("ETag", "")}:{size}', day, n, utc_ts(lm)
+
+
+def download(url, z, year, where):
+    log(f'[{year}] завантаження з {where}')
+    t = time.time()
+    subprocess.run(['curl', '-sS', '-L', '-f', '--retry', '3', '-m', '1800', '-o', z, url], check=True)
+    if not zipfile.is_zipfile(z):
+        raise IOError(f'завантажений файл не є ZIP ({os.path.getsize(z)} байт)')
+    log(f'[{year}] завантажено за {time.time() - t:.0f} с')
+
+
+@contextlib.contextmanager
+def year_lock(year):
+    """3.9: файловий замок на теку року в кеші — одночасні запуски чекають, а не готують теку разом.
+    Замок знімає система і після аварійного завершення процесу."""
+    os.makedirs(CACHE, exist_ok=True)
+    with open(os.path.join(CACHE, f'x{year}.lock'), 'w') as lf:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f'[{year}] чекаю: теку року в кеші готує інший процес…')
+            fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def cached_stamp(d):
+    st = os.path.join(d, '.stamp')
+    return open(st).read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
+
+
+def build_year(zpath, d, stamp, year):
+    """Розпаковує архів, переводить documents.csv у parquet (швидкі повторні запити, менше місця) і видаляє CSV.
+    Викликати лише під year_lock(year)."""
+    duckdb = need('duckdb')
+    tmp = f'{d}.new.{os.getpid()}'
+    shutil.rmtree(tmp, ignore_errors=True)
+    with zipfile.ZipFile(zpath) as zf:
+        zf.extractall(tmp)
+    t = time.time()
+    con = duckdb.connect()
+    src = os.path.join(tmp, 'documents.csv')
+    con.execute(f"""COPY (SELECT * FROM read_csv('{src}', delim='\t', header=true, quote='"', all_varchar=true))
+                    TO '{tmp}/documents.parquet' (FORMAT parquet, COMPRESSION zstd)""")
+    os.remove(src)
+    open(os.path.join(tmp, '.stamp'), 'w').write(stamp)
+    old = f'{d}.old.{os.getpid()}'
+    if os.path.exists(d):
+        os.replace(d, old)      # стару теку відсуваємо, нову ставимо одним перейменуванням
+    os.replace(tmp, d)
+    shutil.rmtree(old, ignore_errors=True)
+    log(f'[{year}] підготовлено за {time.time() - t:.0f} с')
+
+
+def year_dir(year, local=None):
+    """→ (тека року з documents.parquet і довідниками, опис джерела)."""
+    os.makedirs(CACHE, exist_ok=True)
+    d = os.path.join(CACHE, f'x{year}')
+    cached = cached_stamp(d)
+    if local:
+        zs = glob.glob(os.path.join(local, '**', f'edrsr_data_{year}*.zip'), recursive=True)
+        if zs:
+            z = max(zs, key=os.path.getmtime)
+            stamp = f'local:{os.path.basename(z)}:{os.path.getsize(z)}:{int(os.path.getmtime(z))}'
+            label = f'локальний архів {os.path.basename(z)} (файл від {time.strftime("%d.%m.%Y", time.localtime(os.path.getmtime(z)))})'
+            if cached != stamp:
+                with year_lock(year):
+                    if cached_stamp(d) != stamp:    # поки чекали замка, теку міг підготувати інший процес
+                        log(f'[{year}] локальний архів {z}')
+                        build_year(z, d, stamp, year)
+            return d, label
+    global PORTAL_DOWN
+    errs, cands = [], []
+    z = os.path.join(CACHE, f'edrsr_data_{year}.zip.{os.getpid()}')
+    # 3.6: у режимі auto — свіжіший із двох джерел. Основне — сайт ДСА; архів data.gov.ua береться, лише якщо він
+    # новіший за архів ДСА більш ніж на SVIZHIST_H годин (портал зазвичай віддзеркалює ДСА з запізненням, тож
+    # дрібна різниця в часі — та сама версія) або якщо ДСА не відповідає.
+    if SOURCE != 'portal':
+        try:
+            url, stamp, day, n, ts = dsa_resource(year)
+            cands.append({'dz': 'dsa', 'url': url, 'stamp': stamp, 'ts': ts,
+                          'label': f'сайт ДСА (court.gov.ua/opendata, набір {n}), архів оновлено {day}',
+                          'where': f'сайту ДСА (набір {n}, архів від {day})'})
+        except Exception as e:
+            errs.append(f'сайт ДСА: {str(e)[:100]}')
+    if SOURCE != 'dsa' and not PORTAL_DOWN:
+        try:
+            meta = portal_pkg(year, quick=bool(cands))
+            zips = [r for r in meta['resources'] if r['name'].endswith('.zip')]
+            r0 = ([r for r in zips if r['name'] == f'edrsr_data_{year}.zip'] or zips)[0]
+            stamp = meta['metadata_modified']
+            cands.append({'dz': 'portal', 'url': r0['url'], 'stamp': stamp,
+                          'ts': utc_ts(r0.get('last_modified') or stamp),
+                          'label': f'data.gov.ua, набір оновлено {stamp[:10]}',
+                          'where': f'data.gov.ua (набір оновлено {stamp[:16]})'})
+        except LookupError as e:
+            errs.append(str(e))
+        except Exception as e:
+            errs.append(f'data.gov.ua: {str(e)[:100]}')
+            if 'не відповідає' in str(e) or isinstance(e, (urllib.error.URLError, OSError)):
+                PORTAL_DOWN = str(e)[:100]
+    elif PORTAL_DOWN:
+        errs.append(f'data.gov.ua: {PORTAL_DOWN}')
+    if len(cands) == 2:
+        dsa_c, por_c = cands
+        if dsa_c['ts'] and por_c['ts'] and por_c['ts'] - dsa_c['ts'] > SVIZHIST_H * 3600:
+            log(f'[{year}] архів data.gov.ua новіший за архів сайту ДСА ({kyiv(por_c["ts"])} проти {kyiv(dsa_c["ts"])}) — беру з порталу')
+            cands = [por_c, dsa_c]
+    elif cands and cands[0]['dz'] == 'portal' and SOURCE == 'auto':
+        log(f'[{year}] сайт ДСА недоступний ({errs[-1] if errs else "?"}) — беру архів із data.gov.ua (може бути застарілим)')
+    for c in cands:
+        try:
+            if cached == c['stamp']:
+                return d, c['label']
+            with year_lock(year):
+                if cached_stamp(d) != c['stamp']:    # поки чекали замка, архів міг завантажити інший процес
+                    try:
+                        download(c['url'], z, year, c['where'])
+                        build_year(z, d, c['stamp'], year)
+                    finally:
+                        if os.path.exists(z):
+                            os.remove(z)
+            return d, c['label']
+        except Exception as e:
+            errs.append(f'{"сайт ДСА" if c["dz"] == "dsa" else "data.gov.ua"} (завантаження): {str(e)[:100]}')
+    if errs and all(e.startswith('На ') for e in errs):
+        sys.exit('; '.join(errs))
+    why = '; '.join(errs) or 'джерело вимкнено параметром --dzherelo'
+    if cached:
+        log(f'[{year}] УВАГА: джерела недоступні ({why}) — використано локальний кеш ({cached[:40]})')
+        return d, f'локальний кеш ({cached[:40]}); data.gov.ua і сайт ДСА недоступні під час запуску'
+    sys.exit(f'[{year}] Джерела недоступні ({why}) і кешу немає. Запустіть «check»; варіанти — у його виводі '
+                 f'(зокрема --local з архівом edrsr_data_{year}.zip).')
+
+
+def rd(d, f):
+    return f"read_csv('{d}/{f}', delim='\t', header=true, quote='\"', all_varchar=true)"
+
+
+def load_dicts(con, d):
+    for t, f in (('courts', 'courts.csv'), ('forms', 'judgment_forms.csv'), ('kinds', 'justice_kinds.csv'),
+                 ('cats', 'cause_categories.csv'), ('regions', 'regions.csv'), ('inst', 'instances.csv')):
+        con.execute(f'CREATE OR REPLACE TABLE {t} AS SELECT * FROM {rd(d, f)}')
+    con.execute("UPDATE courts SET name = trim(name)")
+
+
+# ---------------------------------------------------------------- судді
+APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'", 'ё': 'е'})
+
+
+def jparse(s):
+    """ПІБ у будь-якому записі → (множина ключів «прізвище+ініціали», множина повних ПІБ)."""
+    s = (s or '').lower().translate(APOS)
+    toks = [t for t in re.split(r'[\s.,]+', s) if t]
+    words = [t for t in toks if len(t) > 1]
+    inits = ''.join(t for t in toks if len(t) == 1)
+    keys, full = set(), set()
+    if len(words) == 3 and not inits:           # «Прізвище Ім'я По батькові» або «Ім'я По батькові Прізвище»
+        a, b, c = words
+        keys |= {(a, b[0] + c[0]), (c, a[0] + b[0])}
+        full |= {(a, b, c), (c, a, b)}
+    elif len(words) == 2 and not inits:         # «Прізвище Ім'я» / «Ім'я Прізвище»
+        a, b = words
+        keys |= {(a, b[0]), (b, a[0])}
+    elif len(words) == 1:                       # «Вовк С. В.», «К.М. Недашківська», «Вовк»
+        keys.add((words[0], inits))
+    elif words:
+        keys.add((words[0], inits))
+    return keys, full
+
+
+def judge_match(query, value):
+    qk, qf = jparse(query)
+    vk, vf = jparse(value)
+    if qf and vf:
+        return bool(qf & vf)
+    for qs, qi in qk:
+        for vs, vi in vk:
+            if qs == vs and (not qi or not vi or vi.startswith(qi) or qi.startswith(vi)):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- справи
+# Ключ справи: без пробілів і регістру, без кінцевого ЛІТЕРНОГО суфікса («757/28368/24-к» → «757/28368/24»).
+# Цифровий хвіст — частина номера («10/б-711», «2-98-09»); до 3.2 він відкидався, і до вибірки потрапляли чужі справи.
+def case_key_sql(col):
+    return f"regexp_replace(lower(replace(coalesce({col},''),' ','')), '-[^/0-9-]{{1,4}}$', '')"
+
+
+def case_key(s):
+    return re.sub(r'-[^/0-9-]{1,4}$', '', re.sub(r'\s+', '', s or '').lower())
+
+
+# ---------------------------------------------------------------- courts
+def cmd_courts(a):
+    duckdb = need('duckdb')
+    year = a.year or this_year()
+    d, src = year_dir(year, a.local)
+    con = duckdb.connect()
+    load_dicts(con, d)
+    idx = os.path.join(CACHE, f'prefiksy_{year}.tsv')
+    if not os.path.exists(idx) or os.path.getmtime(idx) < os.path.getmtime(os.path.join(d, '.stamp')):
+        log('Обчислюю префікси номерів справ за судами (один раз на рік архіву)…')
+        idx_tmp = f'{idx}.{os.getpid()}'
+        con.execute(f"""COPY (WITH p AS (SELECT court_code, split_part(cause_num,'/',1) pre, count(*) n
+                              FROM read_parquet('{d}/documents.parquet') WHERE regexp_matches(cause_num,'^\\d{{3}}/') GROUP BY 1,2),
+                         t AS (SELECT court_code, sum(n) tot FROM p GROUP BY 1)
+                    SELECT court_code, pre, round(100.0*n/tot,1) share FROM p JOIN t USING(court_code)
+                    QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC)=1) TO '{idx_tmp}' (DELIMITER '\t', HEADER)""")
+        os.replace(idx_tmp, idx)
+    con.execute(f"CREATE TABLE pref AS SELECT * FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)")
+    w, notes = [], []
+    if a.name:
+        found, notes = find_courts(con, a.name)
+        w.append('c.court_code IN (' + (','.join(sq(c) for c, _ in found) or "''") + ')')
+    if a.code:
+        w.append('c.court_code IN (' + ','.join(sq(x.strip().zfill(4)) for x in a.code.split(',')) + ')')
+    if a.prefix:
+        w.append(f"p.pre = {sq(a.prefix.split('/')[0])} AND CAST(p.share AS DOUBLE) >= 60")
+    rows = con.execute(f"""SELECT c.court_code, c.name, i.name, r.name, coalesce(p.pre,''), coalesce(p.share,'')
+                           FROM courts c LEFT JOIN inst i ON i.instance_code=c.instance_code
+                           LEFT JOIN regions r ON r.region_code=c.region_code LEFT JOIN pref p ON p.court_code=c.court_code
+                           {'WHERE ' + ' AND '.join(w) if w else ''} ORDER BY c.court_code""").fetchall()
+    print('court_code\tназва\tінстанція\tрегіон\tпрефікс_справ\tчастка_%')
+    for r in rows:
+        print('\t'.join(str(x) for x in r))
+    for t in notes:
+        log('Суд: ' + t)
+    log(f'Знайдено {len(rows)} (довідник архіву {year}: {src}). Префікс — найчастіший перший сегмент номера справи;'
+        ' для апеляційних і касаційних судів він не визначає суд (номер справи зберігається з першої інстанції).'
+        ' Ліквідованих судів у довіднику поточного року може не бути — задайте --year того року, коли суд діяв.')
+
+
+# Перейменування судів за Законом України від 26.02.2025 № 4273-IX (додаток до Закону «Про судоустрій і статус суддів»
+# у редакції від 25.04.2025): «стара назва;нова назва». У довідниках річних архівів — лише нинішні назви, тож за старою
+# назвою (як у скаргах і рішеннях до 2025 року) суд без цього переліку не знаходиться.
+RENAMES_4273 = [tuple(x.split(";")) for x in """
+Кіровський районний суд Автономної Республіки Крим;Іслямтерецький районний суд Автономної Республіки Крим
+Красногвардійський районний суд Автономної Республіки Крим;Курманський районний суд Автономної Республіки Крим
+Красноперекопський міськрайонний суд Автономної Республіки Крим;Перекопський міськрайонний суд Автономної Республіки Крим
+Ленінський районний суд Автономної Республіки Крим;Єдикуйський районний суд Автономної Республіки Крим
+Первомайський районний суд Автономної Республіки Крим;Джурчанський районний суд Автономної Республіки Крим
+Совєтський районний суд Автономної Республіки Крим;Ічкінський районний суд Автономної Республіки Крим
+Гагарінський районний суд міста Севастополя;Західний районний суд міста Севастополя
+Ленінський районний суд міста Севастополя;Центральний районний суд міста Севастополя
+Нахімовський районний суд міста Севастополя;Корабельний районний суд міста Севастополя
+Володимир-Волинський міський суд Волинської області;Володимирський міський суд Волинської області
+Новомосковський міськрайонний суд Дніпропетровської області;Самарівський міськрайонний суд Дніпропетровської області
+Орджонікідзевський міський суд Дніпропетровської області;Покровський міський суд Дніпропетровської області
+Першотравенський міський суд Дніпропетровської області;Шахтарський міський суд Дніпропетровської області
+Бабушкінський районний суд міста Дніпропетровська;Шевченківський районний суд міста Дніпра
+Амур-Нижньодніпровський районний суд міста Дніпропетровська;Амур-Нижньодніпровський районний суд міста Дніпра
+Індустріальний районний суд міста Дніпропетровська;Індустріальний районний суд міста Дніпра
+Жовтневий районний суд міста Дніпропетровська;Соборний районний суд міста Дніпра
+Кіровський районний суд міста Дніпропетровська;Центральний районний суд міста Дніпра
+Красногвардійський районний суд міста Дніпропетровська;Чечелівський районний суд міста Дніпра
+Ленінський районний суд міста Дніпропетровська;Новокодацький районний суд міста Дніпра
+Самарський районний суд міста Дніпропетровська;Самарський районний суд міста Дніпра
+Дніпропетровський районний суд Дніпропетровської області;Дніпровський районний суд Дніпропетровської області
+Баглійський районний суд міста Дніпродзержинська;Південний районний суд міста Кам’янського
+Дніпровський районний суд міста Дніпродзержинська;Дніпровський районний суд міста Кам’янського
+Заводський районний суд міста Дніпродзержинська;Заводський районний суд міста Кам’янського
+Дзержинський районний суд міста Кривого Рогу;Металургійний районний суд міста Кривого Рогу
+Жовтневий районний суд міста Кривого Рогу;Покровський районний суд міста Кривого Рогу
+Артемівський міськрайонний суд Донецької області;Бахмутський міськрайонний суд Донецької області
+Димитровський міський суд Донецької області;Мирноградський міський суд Донецької області
+Тельманівський районний суд Донецької області;Бойківський районний суд Донецької області
+Торезький міський суд Донецької області;Чистяківський міський суд Донецької області
+Володарський районний суд Донецької області;Микільський районний суд Донецької області
+Дзержинський міський суд Донецької області;Торецький міський суд Донецької області
+Кіровський міський суд Донецької області;Хрестівський міський суд Донецької області
+Краснолиманський міський суд Донецької області;Лиманський міський суд Донецької області
+Красноармійський міськрайонний суд Донецької області;Покровський міськрайонний суд Донецької області
+Першотравневий районний суд Донецької області;Мангушський районний суд Донецької області
+Будьоннівський районний суд міста Донецька;Богодухівський районний суд міста Донецька
+Ворошиловський районний суд міста Донецька;Юзівський районний суд міста Донецька
+Калінінський районний суд міста Донецька;Калинівський районний суд міста Донецька
+Кіровський районний суд міста Донецька;Рутченківський районний суд міста Донецька
+Куйбишевський районний суд міста Донецька;Смолянинівський районний суд міста Донецька
+Ленінський районний суд міста Донецька;Олександрівський районний суд міста Донецька
+Петровський районний суд міста Донецька;Вознесенський районний суд міста Донецька
+Пролетарський районний суд міста Донецька;Чумаківський районний суд міста Донецька
+Калінінський районний суд міста Горлівки;Кіндратівський районний суд міста Горлівки
+Кіровський районний суд міста Макіївки;Грузький районний суд міста Макіївки
+Совєтський районний суд міста Макіївки;Ханжонківський районний суд міста Макіївки
+Червоногвардійський районний суд міста Макіївки;Берестовський районний суд міста Макіївки
+Жовтневий районний суд міста Маріуполя;Центральний районний суд міста Маріуполя
+Іллічівський районний суд міста Маріуполя;Кальміуський районний суд міста Маріуполя
+Орджонікідзевський районний суд міста Маріуполя;Лівобережний районний суд міста Маріуполя
+Червоноармійський районний суд Житомирської області;Пулинський районний суд Житомирської області
+Новоград-Волинський міськрайонний суд Житомирської області;Звягельський міськрайонний суд Житомирської області
+Володарсько-Волинський районний суд Житомирської області;Хорошівський районний суд Житомирської області
+Куйбишевський районний суд Запорізької області;Кам’янський районний суд Запорізької області
+Жовтневий районний суд міста Запоріжжя;Олександрівський районний суд міста Запоріжжя
+Ленінський районний суд міста Запоріжжя;Дніпровський районний суд міста Запоріжжя
+Орджонікідзевський районний суд міста Запоріжжя;Вознесенівський районний суд міста Запоріжжя
+Переяслав-Хмельницький міськрайонний суд Київської області;Переяславський міськрайонний суд Київської області
+Ульяновський районний суд Кіровоградської області;Благовіщенський районний суд Кіровоградської області
+Кіровський районний суд міста Кіровограда;Фортечний районний суд міста Кропивницького
+Ленінський районний суд міста Кіровограда;Подільський районний суд міста Кропивницького
+Кіровоградський районний суд Кіровоградської області;Кропивницький районний суд Кіровоградської області
+Новопсковський районний суд Луганської області;Айдарський районний суд Луганської області
+Краснодонський міськрайонний суд Луганської області;Сорокинський міськрайонний суд Луганської області
+Краснолуцький міський суд Луганської області;Хрустальний міський суд Луганської області
+Кіровський міський суд Луганської області;Голубівський міський суд Луганської області
+Стахановський міський суд Луганської області;Кадіївський міський суд Луганської області
+Первомайський міський суд Луганської області;Сокологірський міський суд Луганської області
+Свердловський міський суд Луганської області;Довжанський міський суд Луганської області
+Сєвєродонецький міський суд Луганської області;Сіверськодонецький міський суд Луганської області
+Артемівський районний суд міста Луганська;Вільхівський районний суд міста Луганська
+Жовтневий районний суд міста Луганська;Вергунський районний суд міста Луганська
+Ленінський районний суд міста Луганська;Заводський районний суд міста Луганська
+Червоноградський міський суд Львівської області;Шептицький міський суд Львівської області
+Южноукраїнський міський суд Миколаївської області;Південноукраїнський міський суд Миколаївської області
+Жовтневий районний суд Миколаївської області;Вітовський районний суд Миколаївської області
+Ленінський районний суд міста Миколаєва;Інгульський районний суд міста Миколаєва
+Іллічівський міський суд Одеської області;Чорноморський міський суд Одеської області
+Южний міський суд Одеської області;Південний міський суд Одеської області
+Котовський міськрайонний суд Одеської області;Подільський міськрайонний суд Одеської області
+Красноокнянський районний суд Одеської області;Окнянський районний суд Одеської області
+Комінтернівський районний суд Одеської області;Доброславський районний суд Одеської області
+Фрунзівський районний суд Одеської області;Захарівський районний суд Одеської області
+Малиновський районний суд міста Одеси;Хаджибейський районний суд міста Одеси
+Суворовський районний суд міста Одеси;Пересипський районний суд міста Одеси
+Ленінський районний суд міста Полтави;Подільський районний суд міста Полтави
+Октябрський районний суд міста Полтави;Шевченківський районний суд міста Полтави
+Комсомольський міський суд Полтавської області;Горішньоплавнівський міський суд Полтавської області
+Кузнецовський міський суд Рівненської області;Вараський міський суд Рівненської області
+Красноградський районний суд Харківської області;Берестинський районний суд Харківської області
+Первомайський міськрайонний суд Харківської області;Златопільський міськрайонний суд Харківської області
+Дзержинський районний суд міста Харкова;Шевченківський районний суд міста Харкова
+Жовтневий районний суд міста Харкова;Новобаварський районний суд міста Харкова
+Комінтернівський районний суд міста Харкова;Слобідський районний суд міста Харкова
+Ленінський районний суд міста Харкова;Холодногірський районний суд міста Харкова
+Московський районний суд міста Харкова;Салтівський районний суд міста Харкова
+Орджонікідзевський районний суд міста Харкова;Індустріальний районний суд міста Харкова
+Фрунзенський районний суд міста Харкова;Немишлянський районний суд міста Харкова
+Червонозаводський районний суд міста Харкова;Основ’янський районний суд міста Харкова
+Цюрупинський районний суд Херсонської області;Олешківський районний суд Херсонської області
+Ватутінський міський суд Черкаської області;Багачевський міський суд Черкаської області
+Катеринопільський районний суд Черкаської області;Калинопільський районний суд Черкаської області
+Першотравневий районний суд міста Чернівців;Чернівецький районний суд міста Чернівців
+Щорський районний суд Чернігівської області;Сновський районний суд Чернігівської області
+""".strip().split("\n")]
+
+
+def norm_court(s):
+    """Назва суду для порівняння: малими літерами, один вид апострофа, без «м.» / «міста» (у довіднику є обидва записи)."""
+    s = s.lower().replace('’', "'").replace('ʼ', "'").replace('`', "'")
+    return re.sub(r'\s+', ' ', re.sub(r"(?<![\w'])м\.\s*|\bміста\b|\bмісто\b", ' ', s)).strip()
+
+
+def find_courts(con, nm):
+    """([(код, назва)], [пояснення]): суди, у назві яких є всі слова nm, а також суди, які мали таку назву до
+    перейменування або мають її за Законом, хоча в довіднику реєстру ще записані по-старому."""
+    words = norm_court(nm).split()
+    if not words:
+        return [], []
+    allc = [(c, n, norm_court(n)) for c, n in con.execute('SELECT court_code, name FROM courts ORDER BY court_code').fetchall()]
+    rows = [(c, n) for c, n, k in allc if all(w in k for w in words)]
+    notes = []
+    for old, new in RENAMES_4273:
+        for src, dst, txt in ((old, new, 'перейменовано (Закон від 26.02.2025 № 4273-IX): нині'),
+                              (new, old, '— назва за Законом від 26.02.2025 № 4273-IX; у довіднику реєстру суд записано як')):
+            if not all(w in norm_court(src) for w in words):
+                continue
+            key = norm_court(dst)
+            for c, n in [(c, n) for c, n, k in allc if k == key]:
+                if (c, n) not in rows:
+                    rows.append((c, n))
+                    notes.append(f'«{src}» {txt} «{n}», код {c}')
+    return rows, notes
+
+
+def resolve_court_names(con, names, soft=False):
+    codes = []
+    for nm in names.split(';'):
+        rows, notes = find_courts(con, nm)
+        if not rows and soft:
+            return None
+        if not rows:
+            sys.exit(f'Суд «{nm.strip()}» не знайдено в довіднику. Спробуйте: edrsr.py courts --name "<частина назви>"')
+        if len(rows) > 1:
+            exact = [r for r in rows if norm_court(r[1]) == norm_court(nm)]
+            if len(exact) == 1:
+                rows = exact
+            else:
+                sys.exit(f'Назва «{nm.strip()}» відповідає кільком судам — уточніть або задайте --court:\n'
+                         + '\n'.join(f'  {c}\t{n}' for c, n in rows) + ('\n' + '\n'.join('  ' + t for t in notes) if notes else ''))
+        for t in notes:
+            if f'код {rows[0][0]}' in t:
+                log('Суд: ' + t)
+        codes.append(rows[0][0])
+        log(f'Суд: {rows[0][1]} → {rows[0][0]}')
+    return codes
+
+
+# ---------------------------------------------------------------- meta
+SELECT_OUT = """d.doc_id, d.cause_num, substr(d.adjudication_date,1,10) AS adjudication_date, substr(d.receipt_date,1,10) AS receipt_date,
+       d.judge, d.court_code, c.name AS court_name, d.judgment_code, f.name AS judgment_form,
+       d.justice_kind, k.name AS justice_kind_name, d.category_code, ct.name AS category_name,
+       d.status, d.doc_url, 'https://reyestr.court.gov.ua/Review/' || d.doc_id AS web_url, d.archive_year"""
+JOINS = """LEFT JOIN courts c ON c.court_code = d.court_code LEFT JOIN forms f ON f.judgment_code = d.judgment_code
+           LEFT JOIN kinds k ON k.justice_kind = d.justice_kind LEFT JOIN cats ct ON ct.category_code = d.category_code"""
+
+
+def write_tsv(path, cols, rows):
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter='\t', lineterminator='\n')
+        w.writerow(cols)
+        w.writerows(rows)
+
+
+def write_sources(out, used):
+    from zoneinfo import ZoneInfo
+    import datetime as dt
+    with open(out + '.dzherela.txt', 'w', encoding='utf-8') as f:
+        f.write(f'Вибірка {dt.datetime.now(ZoneInfo("Europe/Kyiv")):%d.%m.%Y %H:%M} (Київ), edrsr.py {VERSION}; джерела за роками надходження:\n')
+        for y, s in used:
+            f.write(f'{y}\t{s}\n')
+    for y, s in used:
+        log(f'  {y}: {s}')
+
+
+def cmd_meta(a):
+    duckdb = need('duckdb')
+    years = parse_years(a.years)
+    a.date_from = iso_date(a.date_from, '--from') if a.date_from else None
+    a.date_to = iso_date(a.date_to, '--to') if a.date_to else None
+    con = duckdb.connect()
+    parts, used = [], []
+    court_codes = [c.strip().zfill(4) for c in a.court.split(',') if c.strip()] if a.court else []
+    if a.court_name:                              # довідник найновішого року (актуальні назви); ліквідований суд — у найстарішому
+        for yy in dict.fromkeys([years[-1], years[0]]):
+            load_dicts(con, year_dir(yy, a.local)[0])
+            codes = resolve_court_names(con, a.court_name, soft=(yy != years[0]))
+            if codes is not None:
+                court_codes += codes
+                break
+    for y in years:
+        d, src = year_dir(y, a.local)
+        used.append((y, src))
+        if y == years[-1] or not parts:
+            load_dicts(con, d)                    # довідники найновішого року (назви судів актуальніші)
+        P = f"read_parquet('{d}/documents.parquet')"
+        w = []
+        if court_codes: w.append('court_code IN (' + ','.join(sq(c) for c in court_codes) + ')')
+        if a.kind: w.append('justice_kind IN (' + ','.join(sq(k.strip()) for k in a.kind.split(',')) + ')')
+        if a.form: w.append('judgment_code IN (' + ','.join(sq(k.strip()) for k in a.form.split(',')) + ')')
+        if a.cat: w.append('category_code IN (' + ','.join(sq(k.strip()) for k in a.cat.split(',')) + ')')
+        if a.case:
+            cs = [c.strip() for c in a.case.split(',') if c.strip()]
+            like = [c for c in cs if '%' in c or '_' in c]
+            exact = [case_key(c) for c in cs if c not in like]
+            cw = [f"cause_num LIKE {sq(c)}" for c in like]
+            if exact: cw.append(f"{case_key_sql('cause_num')} IN (" + ','.join(sq(c) for c in exact) + ')')
+            w.append('(' + ' OR '.join(cw) + ')')
+        if a.date_from: w.append(f"substr(adjudication_date,1,10) >= '{a.date_from}'")
+        if a.date_to: w.append(f"substr(adjudication_date,1,10) <= '{a.date_to}'")
+        if a.instance:
+            w.append(f"court_code IN (SELECT court_code FROM {rd(d, 'courts.csv')} WHERE instance_code IN ("
+                     + ','.join(sq(i.strip()) for i in a.instance.split(',')) + '))')
+        if not a.include_removed: w.append("status <> '0'")
+        if a.judge_like: w.append(f"judge ILIKE {sq('%' + a.judge_like + '%')}")
+        if a.judge:
+            base = ' AND '.join(w) or 'true'
+            vals = [r[0] for r in con.execute(f'SELECT DISTINCT judge FROM {P} WHERE {base}').fetchall()]
+            hit = [v for v in vals if any(judge_match(q, v) for q in a.judge.split(';'))]
+            if not hit:
+                w.append('false')
+            else:
+                w.append('judge IN (' + ','.join("'" + v.replace("'", "''") + "'" for v in hit) + ')')
+        parts.append(f"SELECT *, '{y}' AS archive_year FROM {P}" + (' WHERE ' + ' AND '.join(w) if w else ''))
+    q = f"""WITH d AS ({' UNION ALL BY NAME '.join(parts)}) SELECT {SELECT_OUT} FROM d {JOINS}
+            QUALIFY row_number() OVER (PARTITION BY d.doc_id ORDER BY d.archive_year DESC) = 1
+            ORDER BY adjudication_date, d.doc_id"""
+    t = time.time()
+    rows = con.execute(q).fetchall()
+    cols = [c[0] for c in con.description]
+    write_tsv(a.out, cols, rows)
+    log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
+    if a.judge:
+        cnt = {}
+        for r in rows:
+            cnt[r[4]] = cnt.get(r[4], 0) + 1
+        log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
+        for v, n in sorted(cnt.items(), key=lambda x: -x[1]):
+            log(f'  {n:>6}  {v}')
+        if len({tuple(sorted(jparse(v)[1])) for v in cnt if jparse(v)[1]}) > 1:
+            log('  УВАГА: кілька різних повних ПІБ — можливі тезки; звузьте --court/--court-name або вкажіть повне ПІБ.')
+        by = {}
+        for r in rows:
+            by.setdefault(r[4], {}).setdefault(r[6] or r[5], 0)
+            by[r[4]][r[6] or r[5]] += 1
+        for v, cs in by.items():
+            if len(cs) > 1:                       # у даних переважно ініціали: тезок видно лише за судом
+                log(f'  УВАГА: запис «{v}» є в {len(cs)} судах — це можуть бути різні судді (або відрядження): '
+                    + '; '.join(f'{c} — {n}' for c, n in sorted(cs.items(), key=lambda x: -x[1])[:6])
+                    + '. Звузьте --court / --court-name.')
+    write_sources(a.out, used)
+    return a.out
+
+
+# ---------------------------------------------------------------- doc
+def cmd_doc(a):
+    duckdb = need('duckdb')
+    ids = sorted({m for x in a.id.split(',') for m in re.findall(r'\d{5,}', x)}, key=int)
+    if not ids:
+        sys.exit('Не знайдено doc_id (очікується число або посилання …/Review/<id>)')
+    years = parse_years(a.years) if a.years else list(range(this_year(), 2005, -1))
+    years = sorted(years, reverse=True)
+    if not a.years:
+        log('Без --years архіви перебираються від поточного року назад (кожен — сотні МБ); якщо рік надходження відомий, задайте --years.')
+    con = duckdb.connect()
+    found, used, left = [], [], set(ids)
+    for y in years:
+        if not left:
+            break
+        d, src = year_dir(y, a.local)
+        used.append((y, src))
+        load_dicts(con, d)
+        P = f"read_parquet('{d}/documents.parquet')"
+        lst = ','.join(sq(i) for i in left)
+        rows = con.execute(f"SELECT {SELECT_OUT} FROM (SELECT *, '{y}' AS archive_year FROM {P} WHERE doc_id IN ({lst})) d {JOINS}").fetchall()
+        cols = [c[0] for c in con.description]
+        found += rows
+        left -= {r[0] for r in rows}
+        if rows:
+            log(f'[{y}] знайдено {len(rows)}')
+        mn = con.execute(f'SELECT min(CAST(doc_id AS BIGINT)) FROM {P}').fetchone()[0]
+        if left and mn and all(int(i) > mn * 1.5 for i in left) and not a.years:
+            log(f'  doc_id більші за діапазон {y} року — пошук у попередніх роках малоймовірний, зупиняюся')
+            break
+    write_tsv(a.out, cols, found)
+    log(f'Знайдено {len(found)} з {len(ids)} → {a.out}' + (f'; не знайдено: {", ".join(sorted(left))}' if left else ''))
+    write_sources(a.out, used)
+
+
+# ---------------------------------------------------------------- texts
+def read_tsv(path):
+    with open(path, encoding='utf-8', newline='') as f:
+        return list(csv.DictReader(f, delimiter='\t'))
+
+
+def cmd_texts(a):
+    need('striprtf')
+    import importlib
+    sr = importlib.import_module('striprtf.striprtf')
+    os.makedirs(a.dir, exist_ok=True)
+    rows = [r for r in read_tsv(a.inp) if r.get('doc_url')]
+    def done(r):
+        return os.path.exists(os.path.join(a.dir, r['doc_id'] + '.txt')) and (not a.keep_rtf or os.path.exists(os.path.join(a.dir, r['doc_id'] + '.rtf')))
+    todo = [r for r in rows if not done(r)]
+    log(f'З посиланням на текст: {len(rows)}, до завантаження: {len(todo)}')
+    ctx = ssl_ctx()
+
+    def get(r):
+        err = ''
+        for att in range(4):
+            try:
+                data = urllib.request.urlopen(r['doc_url'], timeout=40, context=ctx).read()
+                if len(data) < 300:
+                    raise IOError('порожня відповідь')
+                if a.keep_rtf:
+                    open(os.path.join(a.dir, r['doc_id'] + '.rtf'), 'wb').write(data)
+                raw = data.decode('cp1251', 'replace')
+                txt = sr.rtf_to_text(raw, errors='ignore') if raw.lstrip().startswith('{\\rtf') else re.sub(r'<[^>]+>', ' ', raw)
+                open(os.path.join(a.dir, r['doc_id'] + '.txt'), 'w', encoding='utf-8').write(txt)
+                return None
+            except Exception as e:
+                err = str(e)[:80]
+                if '404' in err:
+                    break
+                time.sleep(2 * (att + 1))
+        return (r['doc_id'], err)
+
+    t = time.time(); fails = []; n = 0
+    with ThreadPoolExecutor(a.threads) as ex:
+        for res in ex.map(get, todo):
+            n += 1
+            if res: fails.append(res)
+            if n % 500 == 0:
+                log(f'  {n}/{len(todo)} за {time.time() - t:.0f} с, помилок {len(fails)}')
+    dt = time.time() - t
+    log(f'Готово: {n} за {dt:.0f} с ({n / max(dt, 1):.1f} док/с), помилок {len(fails)}')
+    if not fails and os.path.exists(os.path.join(a.dir, '_fails.tsv')):
+        os.remove(os.path.join(a.dir, '_fails.tsv'))       # перелік помилок попереднього запуску більше не чинний
+    if fails:
+        with open(os.path.join(a.dir, '_fails.tsv'), 'w', encoding='utf-8') as f:
+            for i, e in fails: f.write(f'{i}\t{e}\n')
+        log(f'  перелік помилок → {a.dir}/_fails.tsv')
+        if len(fails) == n and n:
+            log('  Усі завантаження невдалі: можливо, od.reyestr.court.gov.ua заблоковано — запустіть «check».')
+
+
+# ---------------------------------------------------------------- grep
+def cmd_grep(a):
+    rx = re.compile(a.pattern, 0 if a.case_sensitive else re.I)
+    rows = read_tsv(a.inp)
+    out, keep = [], []
+    no_text = 0
+    for r in rows:
+        p = os.path.join(a.dir, r['doc_id'] + '.txt')
+        if not os.path.exists(p):
+            no_text += 1
+            continue
+        t = re.sub(r'\s+', ' ', open(p, encoding='utf-8', errors='replace').read())
+        ms = list(rx.finditer(t))
+        if a.invert:
+            if not ms:
+                keep.append(r)
+            continue
+        if not ms:
+            continue
+        keep.append(dict(r, hits=str(len(ms)), snippet=' … '.join(t[max(0, m.start() - a.context):m.end() + a.context] for m in ms[:3])))
+        for m in ms[:a.max_per_doc]:
+            out.append([r['doc_id'], r.get('cause_num', ''), r.get('adjudication_date', ''), r.get('judgment_form', ''),
+                        m.group(0), t[max(0, m.start() - a.context):m.end() + a.context], r.get('web_url', '')])
+    write_tsv(a.out, ['doc_id', 'cause_num', 'adjudication_date', 'judgment_form', 'match', 'fragment', 'web_url'], out)
+    # завжди перезаписуємо: інакше після пошуку без збігів лишався б файл попереднього пошуку
+    cols = list(keep[0].keys()) if keep else (list(rows[0].keys()) if rows else ['doc_id']) + ([] if a.invert else ['hits', 'snippet'])
+    write_tsv(a.out + '.docs.tsv', cols, [[k.get(c, '') for c in cols] for k in keep])
+    if os.path.exists(a.inp + '.dzherela.txt'):
+        shutil.copy(a.inp + '.dzherela.txt', a.out + '.docs.tsv.dzherela.txt')
+    log(f'Документів зі збігом{" (інвертовано: без збігу)" if a.invert else ""}: {len(keep)} з {len(rows)}; '
+        f'фрагментів: {len(out)} → {a.out}; документи → {a.out}.docs.tsv' + (f'; без тексту: {no_text}' if no_text else ''))
+
+
+# ---------------------------------------------------------------- report
+def xlsx_report(rows, path, sources=None):
+    need('openpyxl')
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, PatternFill
+    from openpyxl.utils import get_column_letter
+    cols = [('№', None, 6), ('Дата ухвалення', 'adjudication_date', 12), ('Дата надходження', 'receipt_date', 12),
+            ('Суд', 'court_name', 32), ('Суддя', 'judge', 24), ('Форма', 'judgment_form', 14),
+            ('Вид судочинства', 'justice_kind_name', 16), ('Категорія', 'category_name', 40), ('Номер справи', 'cause_num', 18),
+            ('Посилання', 'web_url', 14), ('Статус', 'status', 8), ('doc_id', 'doc_id', 11)]
+    if rows and 'hits' in rows[0]:
+        cols += [('Збігів', 'hits', 8), ('Фрагмент', 'snippet', 60)]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Реєстр'
+    ws.append([c[0] for c in cols])
+    for i, r in enumerate(rows, 1):
+        ws.append([i] + [r.get(k, '') if k != 'web_url' else 'відкрити' for _, k, _ in cols[1:]])
+        cell = ws.cell(row=i + 1, column=[c[1] for c in cols].index('web_url') + 1)
+        cell.hyperlink = r.get('web_url', '')
+        cell.font = Font(color='0563C1', underline='single')
+    for j, (_, _, wdt) in enumerate(cols, 1):
+        ws.column_dimensions[get_column_letter(j)].width = wdt
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill('solid', fgColor='DDEBF7')
+        c.alignment = Alignment(wrap_text=True, vertical='center')
+    ws.freeze_panes = 'A2'
+    ws.auto_filter.ref = ws.dimensions
+    if sources:
+        s = wb.create_sheet('Джерела')
+        for line in sources:
+            s.append(line.rstrip('\n').split('\t'))
+        s.column_dimensions['A'].width = 12
+        s.column_dimensions['B'].width = 80
+    wb.properties.creator = AUTHOR
+    wb.properties.title = 'Реєстр судових рішень (ЄДРСР)'
+    wb.save(path)
+    log(f'Excel: {len(rows)} рядків → {path}')
+
+
+def pdf_report(rows, dirpath, path):
+    need('pypdf')
+    from pypdf import PdfWriter, PdfReader
+    soffice = shutil.which('soffice') or shutil.which('libreoffice')
+    if not soffice:
+        log('PDF не створено: немає LibreOffice (soffice). Встановіть його або обмежтеся Excel.')
+        return
+    tmp = os.path.join(dirpath, '_pdf')
+    os.makedirs(tmp, exist_ok=True)
+    srcs, missing = [], []
+    for r in rows:
+        i = r['doc_id']
+        rtf, txt = os.path.join(dirpath, i + '.rtf'), os.path.join(dirpath, i + '.txt')
+        src = rtf if os.path.exists(rtf) else txt if os.path.exists(txt) else None
+        if not src:
+            missing.append(i); continue
+        if not os.path.exists(os.path.join(tmp, i + '.pdf')):
+            srcs.append(src)
+    t = time.time()
+    for k in range(0, len(srcs), 100):
+        subprocess.run([soffice, '--headless', '--norestore', '-env:UserInstallation=file:///tmp/lo_edrsr', '--convert-to', 'pdf',
+                        '--outdir', tmp] + srcs[k:k + 100], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+        log(f'  PDF: {min(k + 100, len(srcs))}/{len(srcs)} за {time.time() - t:.0f} с')
+    w = PdfWriter()
+    n = 0
+    for r in rows:
+        p = os.path.join(tmp, r['doc_id'] + '.pdf')
+        if not os.path.exists(p):
+            continue
+        start = len(w.pages)
+        for pg in PdfReader(p).pages:
+            w.add_page(pg)
+        w.add_outline_item(f"{r.get('adjudication_date', '')} · {r.get('judgment_form', '')} · {r.get('cause_num', '')} · {r['doc_id']}", start)
+        n += 1
+    w.add_metadata({'/Author': AUTHOR, '/Title': 'Тексти судових рішень (ЄДРСР)'})
+    with open(path, 'wb') as f:
+        w.write(f)
+    lost = len(rows) - n - len(missing)
+    log(f'PDF: {n} документів, {len(w.pages)} сторінок → {path}' + (f'; без тексту: {len(missing)}' if missing else '')
+        + (f'; НЕ перетворено в PDF (LibreOffice): {lost}' if lost else ''))
+
+
+def cmd_report(a):
+    rows = read_tsv(a.inp)
+    src = a.inp + '.dzherela.txt'
+    sources = open(src, encoding='utf-8').readlines() if os.path.exists(src) else None
+    if a.xlsx:
+        xlsx_report(rows, a.xlsx, sources)
+    if a.pdf:
+        if len(rows) > 2000 and not a.force:
+            log(f'PDF на {len(rows)} документів буде дуже великим; додайте --force або звузьте вибірку (напр. через grep).')
+        else:
+            pdf_report(rows, a.dir, a.pdf)
+
+
+def cmd_all(a):
+    a.out = a.name + '.tsv'
+    cmd_meta(a)
+    n = len(read_tsv(a.out))
+    if not n:
+        return
+    a.inp, a.dir = a.out, a.name + '_texts'
+    a.keep_rtf = not a.no_pdf
+    cmd_texts(a)
+    a.xlsx = a.name + '.xlsx'
+    a.pdf = None if a.no_pdf else a.name + '.pdf'
+    cmd_report(a)
+
+
+# ---------------------------------------------------------------- CLI
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    sp.add_parser('check')
+
+    def common_src(p):
+        p.add_argument('--local', help='тека з архівами edrsr_data_РРРР.zip (якщо портал і сайт ДСА недоступні)')
+        p.add_argument('--dzherelo', choices=['auto', 'portal', 'dsa'], default='auto',
+                       help='джерело архівів: auto — свіжіший із двох (сайт ДСА; data.gov.ua — якщо новіший на 12+ год або ДСА недоступний; типово); portal; dsa')
+        p.add_argument('--cache', help='тека кешу архівів (типово ~/.cache/edrsr)')
+        p.add_argument('--source', help=argparse.SUPPRESS)  # сумісність із edrsr_vybirka.py 2.x; ігнорується
+
+    c = sp.add_parser('courts'); common_src(c)
+    c.add_argument('--name', help='частини назви суду (усі мають входити)')
+    c.add_argument('--code', help='код(и) ЄДРСР через кому')
+    c.add_argument('--prefix', help='префікс номера справи (перші 3 цифри, напр. 757 або 640)')
+    c.add_argument('--year', type=int, help='рік архіву, довідник якого брати (для ліквідованих судів)')
+
+    def filters(p):
+        common_src(p)
+        p.add_argument('--years', required=True, help='роки НАДХОДЖЕННЯ: 2023-2026 або 2025')
+        p.add_argument('--court', help='код(и) суду ЄДРСР через кому, напр. 2606')
+        p.add_argument('--court-name', help="назва суду або її частини (кілька судів — через ';')")
+        p.add_argument('--judge', help="ПІБ у будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович»; кілька — через ';'")
+        p.add_argument('--judge-like', help='частина рядка judge (ILIKE)')
+        p.add_argument('--kind', help='justice_kind через кому: 1 цив., 2 крим., 3 госп., 4 адм., 5 адмінправопорушення')
+        p.add_argument('--form', help='judgment_code через кому: 1 вирок, 2 постанова, 3 рішення, 4 наказ, 5 ухвала, 6 окрема ухвала, 7 додаткове, 10 окрема думка')
+        p.add_argument('--instance', help='інстанція суду: 1 касаційна, 2 апеляційна, 3 перша')
+        p.add_argument('--cat', help='category_code через кому (ненадійно — краще grep за текстом)')
+        p.add_argument('--case', help="номер(и) справи через кому (суфікс -к/-ц/-а ігнорується) або шаблон LIKE '757/%%/26-к'")
+        p.add_argument('--from', dest='date_from', help='дата ухвалення від, РРРР-ММ-ДД')
+        p.add_argument('--to', dest='date_to', help='дата ухвалення до, РРРР-ММ-ДД')
+        p.add_argument('--include-removed', action='store_true', help='включити документи зі status=0 (вилучені, без тексту)')
+
+    m = sp.add_parser('meta'); filters(m); m.add_argument('--out', required=True)
+    d = sp.add_parser('doc'); common_src(d)
+    d.add_argument('--id', required=True, help='doc_id або посилання через кому')
+    d.add_argument('--years', help='роки надходження, якщо відомі (інакше — від поточного назад)')
+    d.add_argument('--out', default='doc.tsv')
+    t = sp.add_parser('texts')
+    t.add_argument('--in', dest='inp', required=True); t.add_argument('--dir', required=True)
+    t.add_argument('--threads', type=int, default=16)
+    t.add_argument('--keep-rtf', action='store_true', help='зберігати RTF (потрібно для PDF у форматуванні оригіналу)')
+    g = sp.add_parser('grep')
+    g.add_argument('--in', dest='inp', required=True); g.add_argument('--dir', required=True)
+    g.add_argument('--pattern', required=True, help='регулярний вираз Python')
+    g.add_argument('--context', type=int, default=200); g.add_argument('--max-per-doc', type=int, default=5)
+    g.add_argument('--case-sensitive', action='store_true'); g.add_argument('--invert', action='store_true', help='документи БЕЗ збігу')
+    g.add_argument('--out', required=True)
+    r = sp.add_parser('report')
+    r.add_argument('--in', dest='inp', required=True); r.add_argument('--dir', default='texts')
+    r.add_argument('--xlsx'); r.add_argument('--pdf'); r.add_argument('--force', action='store_true')
+    al = sp.add_parser('all'); filters(al)
+    al.add_argument('--name', required=True, help='основа назв файлів результату')
+    al.add_argument('--threads', type=int, default=16); al.add_argument('--no-pdf', action='store_true'); al.add_argument('--force', action='store_true')
+    a = ap.parse_args()
+    global CACHE
+    if getattr(a, 'cache', None):
+        CACHE = os.path.abspath(a.cache)
+    global SOURCE
+    SOURCE = getattr(a, 'dzherelo', None) or 'auto'
+    if getattr(a, 'source', None):
+        log('УВАГА: --source застарів і ігнорується; джерело задає --dzherelo (або --local).')
+    {'check': cmd_check, 'courts': cmd_courts, 'meta': cmd_meta, 'doc': cmd_doc, 'texts': cmd_texts,
+     'grep': cmd_grep, 'report': cmd_report, 'all': cmd_all}[a.cmd](a)
+
+
+if __name__ == '__main__':
+    main()
