@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 3.9 (01.12.2026): кеш ~/.cache/edrsr безпечний для одночасних запусків (кілька вибірок,
+Автор: В'ячеслав Плескач. Версія 3.10 (06.12.2026): річний архів перед розпакуванням перевіряється — шляхи,
+символічні посилання, кількість файлів, обсяг (до 40 ГБ), коефіцієнт стиснення, вільне місце (зовнішній аудит).
+Версія 3.9 (01.12.2026): кеш ~/.cache/edrsr безпечний для одночасних запусків (кілька вибірок,
 карток справи чи чатів в одному середовищі): підготовка теки року (завантаження архіву, розпаковування, parquet) іде під
 файловим замком x<рік>.lock, після замка кеш перевіряється ще раз, тож архів завантажує лише один процес, а інші беруть
 готовий; тимчасові архів і тека мають унікальні назви (.<pid>), стара тека року замінюється атомарно; індекс префіксів
@@ -62,7 +64,7 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
 import argparse, contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '3.9'
+VERSION = '3.10'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -294,6 +296,32 @@ def cached_stamp(d):
     return open(st).read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
 
 
+def perevirka_arkhivu(zf, tmp, zpath):
+    """3.10: перевірка річного архіву до розпакування — шляхи членів, символічні посилання, кількість файлів,
+    обсяг, коефіцієнт стиснення і вільне місце (зовнішній аудит, № 22). Архіви офіційні, тож це запобіжник
+    від пошкодженого чи підміненого файла, а не від звичайних даних: річний documents.csv займає кілька ГБ."""
+    import stat
+    chleny = [i for i in zf.infolist() if not i.is_dir()]
+    if len(chleny) > 200:
+        sys.exit(f'Архів {os.path.basename(zpath)}: {len(chleny)} файлів — це не річний набір ЄДРСР; не розпаковую')
+    vsogo = 0
+    for i in chleny:
+        n = i.filename.replace('\\', '/')
+        if n.startswith('/') or re.match(r'^[A-Za-z]:', n) or '..' in n.split('/'):
+            sys.exit(f'Архів {os.path.basename(zpath)}: недопустимий шлях {i.filename!r}; не розпаковую')
+        if stat.S_ISLNK(i.external_attr >> 16):
+            sys.exit(f'Архів {os.path.basename(zpath)}: символічне посилання {i.filename!r}; не розпаковую')
+        if i.file_size > 2**20 and i.compress_size and i.file_size / i.compress_size > 100:
+            sys.exit(f'Архів {os.path.basename(zpath)}: підозрілий коефіцієнт стиснення у {i.filename!r}; не розпаковую')
+        vsogo += i.file_size
+    if vsogo > 40 * 2**30:
+        sys.exit(f'Архів {os.path.basename(zpath)}: {vsogo / 2**30:.1f} ГБ після розпакування — більше за ліміт 40 ГБ')
+    os.makedirs(os.path.dirname(tmp) or '.', exist_ok=True)
+    vilno = shutil.disk_usage(os.path.dirname(tmp) or '.').free
+    if vsogo > vilno - 2**30:
+        sys.exit(f'Замало місця для архіву {os.path.basename(zpath)}: потрібно {vsogo / 2**30:.1f} ГБ, вільно {vilno / 2**30:.1f} ГБ')
+
+
 def build_year(zpath, d, stamp, year):
     """Розпаковує архів, переводить documents.csv у parquet (швидкі повторні запити, менше місця) і видаляє CSV.
     Викликати лише під year_lock(year)."""
@@ -301,6 +329,7 @@ def build_year(zpath, d, stamp, year):
     tmp = f'{d}.new.{os.getpid()}'
     shutil.rmtree(tmp, ignore_errors=True)
     with zipfile.ZipFile(zpath) as zf:
+        perevirka_arkhivu(zf, tmp, zpath)
         zf.extractall(tmp)
     t = time.time()
     con = duckdb.connect()
