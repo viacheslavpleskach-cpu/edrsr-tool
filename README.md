@@ -47,7 +47,12 @@ cd ~ && python3 -I ~/edrsr_tool/edrsr.py --help
 Ключ справи `k` — `edrsr.case_key` (без усіх пробільних символів і регістру, без кінцевого літерного суфікса); формула шарда
 та сама, що в `stan_poshuk.py` (sdi-tools).
 
-**Збирання і публікація** (ПК чи NAS; `edrsr.py` лежить поруч; залежності — як для `edrsr.py`):
+**Де збирається.** Процес GitHub Actions репозиторію edrsr-indeks (`.github/workflows/zbirka.yml`): поточна частина —
+щодня (~09:23 за Києвом), архівна — щонеділі, а також вручну (Actions → «Збірка індексу ЄДРСР» → Run workflow, вибрати
+частину). Він бере `edrsr_indeks.py` з main цього репозиторію і публікує вбудованим токеном GitHub (лише edrsr-indeks).
+Перевірено 12.12.2026: сервери GitHub мають доступ до сайту ДСА і data.gov.ua; поточна частина збирається за ~3 хв.
+
+**Вручну** (ПК чи NAS, запасний шлях; `edrsr.py` лежить поруч; залежності — як для `edrsr.py`):
 
 ```bash
 python3 edrsr_indeks.py build --chastyna arkhiv --out indeks_arkhiv --memory 4GB --temp <тека з місцем>
