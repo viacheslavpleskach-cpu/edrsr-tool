@@ -82,7 +82,7 @@ GitHub Actions (`.github/workflows/testy.yml`) запускає їх на кож
 
 Скіл «edrsr-court-decisions» містить `edrsr.py` у теці `scripts/`: у чатах скрипт запускають з теки скіла, репозиторій не клонують.
 
-- `plugins/edrsr-court-decisions/skills/edrsr-court-decisions/` — скіл цілком: `SKILL.md`, `CHANGELOG.md` і `scripts/edrsr.py` (копія кореневого `edrsr.py`). Текст скіла змінювати тут, а не карткою в чаті.
+- `plugins/edrsr-court-decisions/skills/edrsr-court-decisions/` — скіл цілком: `SKILL.md` (ядро), `reference/` (частина 2 — рух справи й розподіл, джерела даних, коди; читаються за потреби), `CHANGELOG.md` і `scripts/edrsr.py` (копія кореневого `edrsr.py`). Текст скіла змінювати тут, а не карткою в чаті.
 - **Плагін (пілот з 02.12.2026).** Репозиторій є джерелом плагінів для claude.ai: `.claude-plugin/marketplace.json` і `plugins/edrsr-court-decisions/.claude-plugin/plugin.json`. Додати: claude.ai → Customize → Plugins → Add → Add marketplace → `viacheslavpleskach-cpu/edrsr-tool`, увімкнути «Sync automatically». Після кожної зміни скіла піднімати `version` у `plugin.json`.
 - `skil/zibraty.sh` — збирає ZIP скіла (запасний шлях): `bash skil/zibraty.sh <тека для результату>`. Якщо кореневий `edrsr.py` змінено, спершу `bash skil/zibraty.sh <тека> --onovyty-plahin` — оновлює копію в плагіні; без цього збирання зупиняється з помилкою.
 - GitHub Actions (`.github/workflows/skil.yml`) після push у main збирає ZIP і публікує його в Releases, якщо вміст скіла змінився. Свіжий архів: https://github.com/viacheslavpleskach-cpu/edrsr-tool/releases/latest/download/edrsr-court-decisions.zip

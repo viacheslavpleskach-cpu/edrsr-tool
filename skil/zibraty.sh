@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Збирає ZIP скіла «edrsr-court-decisions»: SKILL.md, CHANGELOG.md і scripts/edrsr.py.
+# Збирає ZIP скіла «edrsr-court-decisions»: уся тека скіла (SKILL.md, reference/, CHANGELOG.md, scripts/edrsr.py).
 # Автор: В'ячеслав Плескач
 # Запуск: bash skil/zibraty.sh <тека для результату> [--onovyty-plahin]
 # Джерело тексту — plugins/edrsr-court-decisions/skills/edrsr-court-decisions/ (та сама тека — скіл плагіна).
