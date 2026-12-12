@@ -162,9 +162,11 @@ class Fix411Tests(unittest.TestCase):
         try:
             E.UVAGA.clear()
             cols = ['doc_id', 'doc_url', 'web_url']
-            E.write_tsv(os.path.join(d, 'x.tsv'), cols, [['327681', 'u', ''], ['133051969', 'u', 'https://x']])
+            E.write_tsv(os.path.join(d, 'x.tsv'), cols, [['327681', 'u', 'https://reyestr.court.gov.ua/?reg_numb=327681'],
+                                                       ['133051969', 'u', 'https://reyestr.court.gov.ua/Review/133051969']])
             self.assertTrue(any('1 давніх документів' in u for u in E.UVAGA))
             self.assertIn('>= 23900000', E.SELECT_OUT)
+            self.assertIn('?reg_numb=', E.SELECT_OUT)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

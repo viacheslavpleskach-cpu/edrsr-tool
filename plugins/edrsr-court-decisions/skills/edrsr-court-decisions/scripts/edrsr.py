@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.1.1 (13.12.2026): попередження про тезок і тоді, коли записи ПІБ, що збіглися,
+Автор: В'ячеслав Плескач. Версія 4.1.2 (13.12.2026): для документів з doc_id до 23,9 млн посилання — пошук сайту за
+реєстраційним номером https://reyestr.court.gov.ua/?reg_numb=<doc_id> (номер у заголовку сторінки сайту = doc_id, зміщено
+лише адресу сторінки). Версія 4.1.1 (13.12.2026): попередження про тезок і тоді, коли записи ПІБ, що збіглися,
 мають різні ініціали (раніше — лише різні повні ПІБ); для документів з doc_id до 23,9 млн (≈ до кінця травня 2012 р.)
 посилання на reyestr.court.gov.ua не формується — сайт за цим номером показує інше рішення (в Excel — посилання на текст),
 а doc --id попереджає про таке посилання; HTML-тексти давніх рішень — без стилів і скриптів, повні не позначаються
@@ -94,7 +96,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.1.1'
+VERSION = '4.1.2'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -877,13 +879,15 @@ def resolve_court_names(con, names, soft=False):
 # ---------------------------------------------------------------- meta
 # 4.1.1: сайт reyestr.court.gov.ua за адресою Review/<doc_id> для давніх документів показує ІНШЕ рішення (перевірено
 # 13.12.2026: doc_id до 23,4 млн — 15 з 15 інших, від 23,9 млн — 9 з 9 тих самих; ≈ документи, що надійшли до кінця
-# травня 2012 р.). Дані й тексти (od.reyestr) правильні — посилання на сайт для них не формується.
+# травня 2012 р.). Дані й тексти (od.reyestr) правильні, а номер у заголовку сторінки сайту = doc_id; зміщено лише адресу
+# (напр. № 327681 — Review/343297). 4.1.2: для них посилання — пошук сайту за реєстраційним номером ?reg_numb=<doc_id>
+# (перевірено 13.12.2026; посилання з пошуку не підпадають під годинне обмеження прямих посилань).
 WEB_VID = 23_900_000
 SELECT_OUT = """d.doc_id, d.cause_num, substr(d.adjudication_date,1,10) AS adjudication_date, substr(d.receipt_date,1,10) AS receipt_date,
        d.judge, d.court_code, c.name AS court_name, d.judgment_code, f.name AS judgment_form,
        d.justice_kind, k.name AS justice_kind_name, d.category_code, ct.name AS category_name,
        d.status, d.doc_url, CASE WHEN TRY_CAST(d.doc_id AS BIGINT) >= 23900000 THEN 'https://reyestr.court.gov.ua/Review/' || d.doc_id
-                                 ELSE '' END AS web_url, d.archive_year,
+                                 ELSE 'https://reyestr.court.gov.ua/?reg_numb=' || d.doc_id END AS web_url, d.archive_year,
        substr(d.date_publ,1,10) AS date_publ"""
 OUT_COLS = ('doc_id', 'cause_num', 'adjudication_date', 'receipt_date', 'judge', 'court_code', 'court_name', 'judgment_code',
             'judgment_form', 'justice_kind', 'justice_kind_name', 'category_code', 'category_name', 'status', 'doc_url',
@@ -894,13 +898,13 @@ JOINS = """LEFT JOIN courts c ON c.court_code = d.court_code LEFT JOIN forms f O
 
 def write_tsv(path, cols, rows):
     if 'web_url' in cols and 'doc_url' in cols:
-        wi, di = cols.index('web_url'), cols.index('doc_id')
-        bez = sum(1 for r in rows if not r[wi] and str(r[di]).isdigit())
-        if bez:
+        wi = cols.index('web_url')
+        poshuk = sum(1 for r in rows if 'reg_numb=' in (r[wi] or ''))
+        if poshuk:
             mezha = f'{WEB_VID:,}'.replace(',', ' ')
-            uvaga(f'для {bez} давніх документів (doc_id до {mezha}, надійшли до ≈ кінця травня 2012 р.) посилання на '
-                  'reyestr.court.gov.ua не формується: сайт за цим номером показує інше рішення; текст — за посиланням '
-                  'od.reyestr (doc_url), на сайті такий документ шукати пошуком')
+            uvaga(f'для {poshuk} давніх документів (doc_id до {mezha}, надійшли до ≈ кінця травня 2012 р.) посилання — '
+                  'пошук сайту за реєстраційним номером (?reg_numb=): пряма адреса Review/<номер> для них веде на інше '
+                  'рішення; у тексті висновку посилання на такі рішення давати саме так або реквізитами')
     with open(path, 'w', encoding='utf-8', newline='') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n')
         w.writerow(cols)
@@ -1327,8 +1331,9 @@ def cmd_doc(a):
     davni = [i for i in ids if int(i) < WEB_VID]
     if davni:
         uvaga(f'doc_id {", ".join(davni[:5])}{" …" if len(davni) > 5 else ""}: для номерів до 23,9 млн (≈ до кінця травня '
-              '2012 р.) сайт reyestr.court.gov.ua за посиланням Review/<номер> показує ІНШЕ рішення, ніж запис відкритих '
-              'даних з тим самим номером. Якщо номер узято з посилання на сайт — звірте справу, суд і дату з карткою на сайті')
+              '2012 р.) адреса Review/<число> на сайті reyestr.court.gov.ua — внутрішня, не реєстраційний номер: за нею '
+              'відкривається ІНШЕ рішення, ніж запис відкритих даних з тим самим номером. Якщо число взято з адреси сторінки — '
+              'візьміть реєстраційний номер із заголовка сторінки («Ухвала № …») або звірте справу, суд і дату')
     con = duckdb.connect()
     found, used, left = [], [], set(ids)
     cols = None
@@ -1653,7 +1658,8 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
             if k in DATY:
                 v = _data(v) or v
             elif k == 'web_url':
-                v = 'відкрити' if r.get('web_url') else ('текст (od.reyestr)' if r.get('doc_url') else '')
+                w = r.get('web_url') or ''
+                v = ('пошук на сайті' if 'reg_numb=' in w else 'відкрити') if w else ('текст (od.reyestr)' if r.get('doc_url') else '')
             vals.append(v)
         ws.append([i] + vals)
         cell = ws.cell(row=i + 1, column=keys.index('web_url') + 1)
