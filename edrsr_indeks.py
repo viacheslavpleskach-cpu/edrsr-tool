@@ -33,7 +33,7 @@
 """
 import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.0'
+VERSION = '1.0.1'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -258,6 +258,15 @@ def cmd_publikuj(a):
     if not tok and shutil.which('gh'):
         return publikuj_gh(d, ch, tag, names, repo, a.zalyshyty)
     tok = token()
+    import base64
+    try:                                   # README (і перший коміт порожнього репозиторію — без нього реліз не створити)
+        api('GET', f'/repos/{repo}/contents/README.md', tok)
+    except RuntimeError as e:
+        if 'HTTP 404' not in str(e):
+            raise
+        api('PUT', f'/repos/{repo}/contents/README.md', tok, {
+            'message': 'README', 'content': base64.b64encode(README_INDEKS.encode()).decode(),
+            'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'}})
     rel = api('POST', f'/repos/{repo}/releases', tok, {
         'tag_name': tag, 'name': f"Індекс ЄДРСР: {ch['chastyna']}, роки {ch['roky'][0]}–{ch['roky'][-1]}, збірка {ch['zibrano']}",
         'body': f"Автор: {E.AUTHOR}. Метадані ЄДРСР (відкриті дані ДСА), розкладені для швидких вибірок edrsr.py. "
