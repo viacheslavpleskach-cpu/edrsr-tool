@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
+
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026).
+
+Індекс — ті самі річні архіви ЄДРСР (сайт ДСА / data.gov.ua), розкладені так, щоб типова вибірка завантажувала
+один-два невеликі файли замість річних архівів по 300–380 МБ. Дві частини:
+  * arkhiv   — роки до позаминулого включно (2006 … Р-2), перебудова щотижня;
+  * potochna — минулий і поточний рік (Р-1, Р), перебудова щоночі.
+Файли частини:
+  sprava_NNN.parquet  — 128 шардів за ключем справи (md5(ключ)[:8] % 128; ключ — edrsr.case_key), сортування за ключем і датою;
+  sud_NN.parquet      — 64 групи судів (court_code % 64), сортування за судом, суддею, датою;
+  doc_NNNN.parquet    — покажчик doc_id → ключ справи, рік (doc_id // 500 000); рядок — у шарді справи;
+  novi_РРРР-ММ-ДД.parquet — документи, оприлюднені (date_publ) того дня, за останні --novi-dniv днів;
+  zvedennia_suddi.parquet — помісячно по судді й суду: документів за формами, вилучених, затримка надсилання;
+  *.csv               — довідники найновішого року частини;
+  chastyna.json       — опис частини (роки, джерела, кількість, межі doc_id, файли з sha256).
+Колонки — як у річному архіві (рядки), плюс k (ключ справи) і archive_year.
+
+Команди:
+  build     --chastyna arkhiv|potochna --out ТЕКА [--roky 2006-2024] [--local ТЕКА] [--dzherelo auto|dsa|portal]
+            [--memory 4GB] [--temp ТЕКА] [--novi-dniv 30]
+  perevir   --dir ТЕКА                       — кількість за роками, повтори doc_id, наявність і sha256 файлів
+  publikuj  --dir ТЕКА --repo ВЛАСНИК/РЕПО   — реліз з файлами частини + meta.json у main; старі релізи частини
+            [--zalyshyty 2] [--lokalno ТЕКА] — видаляються (лишається --zalyshyty); --lokalno — «публікація» в теку
+                                               (для тестів і перевірки на ПК без GitHub)
+Токен для publikuj — змінна GH_TOKEN або GITHUB_TOKEN (fine-grained, лише репозиторій індексу: Contents — Read and write).
+
+Приклади (ПК або NAS; edrsr.py лежить поруч):
+  python3 edrsr_indeks.py build --chastyna arkhiv --out indeks_arkhiv --memory 4GB --temp D:\\tmp
+  python3 edrsr_indeks.py perevir --dir indeks_arkhiv
+  python3 edrsr_indeks.py publikuj --dir indeks_arkhiv --repo viacheslavpleskach-cpu/edrsr-indeks
+"""
+import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+
+VERSION = '1.0'
+FORMAT = 1
+SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_edrsr():
+    for p in (os.path.join(HERE, 'edrsr.py'), os.path.join(HERE, 'scripts', 'edrsr.py')):
+        if os.path.exists(p):
+            spec = importlib.util.spec_from_file_location('edrsr', p)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m
+    sys.exit('Немає edrsr.py поруч з edrsr_indeks.py (потрібна версія 3.11+).')
+
+
+E = load_edrsr()
+log = E.log
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def roky_chastyny(ch, roky=None):
+    y = E.this_year()
+    if roky:
+        return E.parse_years(roky)
+    return list(range(2006, y - 1)) if ch == 'arkhiv' else [y - 1, y]
+
+
+SHARD_SQL = f"((('0x' || md5(k)[1:8])::UBIGINT) % {SHARDIV})::INT"
+
+
+# ---------------------------------------------------------------- build
+def cmd_build(a):
+    duckdb = E.need('duckdb')
+    roky = roky_chastyny(a.chastyna, a.roky)
+    E.SOURCE = a.dzherelo
+    out = os.path.abspath(a.out)
+    tmp = os.path.join(os.path.abspath(a.temp or out + '.tmp'), 'chastyny')
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    if os.path.exists(out) and os.listdir(out):
+        sys.exit(f'Тека {out} не порожня — вкажіть нову (стару збірку видаляйте лише після перевірки нової).')
+    os.makedirs(out, exist_ok=True)
+    t0 = time.time()
+    log(f'Частина {a.chastyna}: роки {roky[0]}–{roky[-1]}; підготовка архівів (паралельно до {E.ZAVANTAZH_PARALEL})…')
+    E.prefetch(roky, a.local)
+    con = duckdb.connect()
+    con.execute(f"SET memory_limit='{a.memory}'")
+    con.execute(f"SET temp_directory='{os.path.join(tmp, '_duckdb')}'")
+    con.execute('SET preserve_insertion_order=false')
+    dzherela, kilkist, mezhi = {}, {}, {}
+    sjogodni = dt.date.today()
+    vid_novi = (sjogodni - dt.timedelta(days=a.novi_dniv)).isoformat()
+    for y in roky:
+        d, label = E.year_dir(y, a.local)
+        dzherela[str(y)] = label.split('; версію в джерелі перевірено')[0]
+        P = f"read_parquet('{d}/documents.parquet')"
+        dop = E.zminni_roku(d)
+        base = (f"SELECT *{dop}, {E.case_key_sql('cause_num')} AS k, '{y}' AS archive_year, "
+                f"TRY_CAST(doc_id AS BIGINT) AS _id FROM {P}")
+        t = time.time()
+        con.execute(f"CREATE OR REPLACE TEMP VIEW r AS {base}")
+        n, lo, hi = con.execute('SELECT count(*), min(_id), max(_id) FROM r').fetchone()
+        kilkist[str(y)], mezhi[str(y)] = n, [lo, hi]
+        for vyd, part in (('sprava', SHARD_SQL), ('sud', f'(TRY_CAST(court_code AS INT) % {GRUP})')):
+            con.execute(f"""COPY (SELECT * EXCLUDE (_id), {part} AS _p FROM r) TO '{tmp}/{vyd}_{y}'
+                            (FORMAT parquet, COMPRESSION zstd, PARTITION_BY (_p), OVERWRITE_OR_IGNORE)""")
+        # doc — лише покажчик doc_id → ключ справи і рік (сам рядок — у шарді справи)
+        con.execute(f"""COPY (SELECT doc_id, k, archive_year, (_id // {DOC_KROK}) AS _p FROM r) TO '{tmp}/doc_{y}'
+                        (FORMAT parquet, COMPRESSION zstd, PARTITION_BY (_p), OVERWRITE_OR_IGNORE)""")
+        con.execute(f"""COPY (SELECT * EXCLUDE (_id), substr(date_publ,1,10) AS _p FROM r WHERE substr(date_publ,1,10) >= '{vid_novi}')
+                        TO '{tmp}/novi_{y}' (FORMAT parquet, COMPRESSION zstd, PARTITION_BY (_p), OVERWRITE_OR_IGNORE)""")
+        con.execute(f"""COPY (SELECT court_code, judge, substr(receipt_date,1,7) AS misiats, judgment_code,
+                               count(*) AS dokumentiv, count(*) FILTER (WHERE status = '0') AS vylucheno,
+                               median(datediff('day', TRY_CAST(substr(adjudication_date,1,10) AS DATE), TRY_CAST(substr(receipt_date,1,10) AS DATE)))
+                                 FILTER (WHERE status <> '0') AS zatrymka_mediana,
+                               quantile_cont(datediff('day', TRY_CAST(substr(adjudication_date,1,10) AS DATE), TRY_CAST(substr(receipt_date,1,10) AS DATE)), 0.9)
+                                 FILTER (WHERE status <> '0') AS zatrymka_p90,
+                               max(datediff('day', TRY_CAST(substr(adjudication_date,1,10) AS DATE), TRY_CAST(substr(receipt_date,1,10) AS DATE)))
+                                 FILTER (WHERE status <> '0') AS zatrymka_max
+                        FROM r GROUP BY ALL) TO '{tmp}/zv_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)""")
+        log(f'[{y}] {n} документів розкладено за {time.time() - t:.0f} с')
+    # злиття: кожен файл частини — з усіх років, по одному (пам'ять обмежена розміром файла)
+    def zlyty(vyd, imia, order, keys):
+        t = time.time()
+        for p in keys:
+            src = [f for y in roky for f in glob.glob(f'{tmp}/{vyd}_{y}/_p={p}/*.parquet')]
+            if not src:
+                continue
+            lst = ','.join(E.sq(f) for f in src)
+            con.execute(f"""COPY (SELECT * EXCLUDE (_p) FROM read_parquet([{lst}], union_by_name=true) ORDER BY {order})
+                            TO '{out}/{imia(p)}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000)""")
+        log(f'  {vyd}: злито за {time.time() - t:.0f} с')
+    zlyty('sprava', lambda p: f'sprava_{int(p):03d}.parquet', 'k, adjudication_date, doc_id', range(SHARDIV))
+    zlyty('sud', lambda p: f'sud_{int(p):02d}.parquet', 'court_code, judge, adjudication_date, doc_id', range(GRUP))
+    dk = sorted({os.path.basename(x)[3:] for y in roky for x in glob.glob(f'{tmp}/doc_{y}/_p=*')}, key=int)
+    zlyty('doc', lambda p: f'doc_{int(p):04d}.parquet', 'doc_id', dk)
+    dni = sorted({os.path.basename(x)[3:] for y in roky for x in glob.glob(f'{tmp}/novi_{y}/_p=*')})
+    zlyty('novi', lambda p: f'novi_{p}.parquet', 'k, doc_id', dni)
+    zv = ','.join(E.sq(f'{tmp}/zv_{y}.parquet') for y in roky)
+    con.execute(f"COPY (SELECT * FROM read_parquet([{zv}], union_by_name=true)) TO '{out}/zvedennia_suddi.parquet' (FORMAT parquet, COMPRESSION zstd)")
+    d_new, _ = E.year_dir(roky[-1], a.local)
+    for f in E.DICTS:
+        if os.path.exists(os.path.join(d_new, f)):
+            shutil.copy(os.path.join(d_new, f), os.path.join(out, f))
+    shutil.rmtree(os.path.dirname(tmp), ignore_errors=True)
+    files = {}
+    for p in sorted(os.listdir(out)):
+        files[p] = {'sha256': sha256(os.path.join(out, p)), 'size': os.path.getsize(os.path.join(out, p))}
+    ch = {'format': FORMAT, 'chastyna': a.chastyna, 'roky': roky, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'),
+          'zibrano_utc': int(time.time()), 'edrsr_indeks': VERSION, 'edrsr': E.VERSION,
+          'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dzherela': dzherela,
+          'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA)}
+    json.dump(ch, open(os.path.join(out, 'chastyna.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    obsiah = sum(f['size'] for f in files.values())
+    log(f'Готово: {len(files)} файлів, {obsiah / 2**30:.2f} ГБ, {sum(kilkist.values())} документів за {(time.time() - t0) / 60:.1f} хв → {out}')
+
+
+# ---------------------------------------------------------------- perevir
+def cmd_perevir(a):
+    duckdb = E.need('duckdb')
+    d = os.path.abspath(a.dir)
+    ch = json.load(open(os.path.join(d, 'chastyna.json'), encoding='utf-8'))
+    pomylky = []
+    for name, info in ch['files'].items():
+        p = os.path.join(d, name)
+        if not os.path.exists(p):
+            pomylky.append(f'немає файла {name}')
+        elif a.sha and sha256(p) != info['sha256']:
+            pomylky.append(f'sha256 не збігається: {name}')
+    con = duckdb.connect()
+    for vyd, pat in (('sprava', 'sprava_*.parquet'), ('sud', 'sud_*.parquet'), ('doc', 'doc_*.parquet')):
+        F = f"read_parquet('{d}/{pat}')"
+        rows = dict(con.execute(f'SELECT archive_year, count(*) FROM {F} GROUP BY 1').fetchall())
+        for y, n in ch['kilkist'].items():
+            if rows.get(y, 0) != n:
+                pomylky.append(f'{vyd}: рік {y} — {rows.get(y, 0)} документів, в архіві {n}')
+        dup = con.execute(f'SELECT count(*) - count(DISTINCT (doc_id, archive_year)) FROM {F}').fetchone()[0]
+        if dup:
+            pomylky.append(f'{vyd}: {dup} повторів doc_id у межах року')
+    bad = con.execute(f"SELECT count(*) FROM read_parquet('{d}/sprava_*.parquet', filename=true) "
+                      f"WHERE ((('0x' || md5(k)[1:8])::UBIGINT) % {ch['shardiv']})::INT <> "
+                      f"CAST(regexp_extract(filename, 'sprava_(\\d+)', 1) AS INT)").fetchone()[0]
+    if bad:
+        pomylky.append(f'sprava: {bad} записів у чужому шарді')
+    if pomylky:
+        log('ПОМИЛКИ:\n  ' + '\n  '.join(pomylky))
+        sys.exit(1)
+    log(f'Перевірено: {ch["chastyna"]}, роки {ch["roky"][0]}–{ch["roky"][-1]}, {sum(ch["kilkist"].values())} документів, '
+        f'{len(ch["files"])} файлів — без помилок.')
+
+
+# ---------------------------------------------------------------- publikuj
+def token():
+    t = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    if t:
+        return t
+    if shutil.which('gh'):
+        r = subprocess.run(['gh', 'auth', 'token'], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    sys.exit('Немає токена GitHub: задайте змінну GH_TOKEN (fine-grained, лише репозиторій індексу, Contents: Read and write).')
+
+
+def api(method, url, tok, data=None, raw=None, ctype='application/json'):
+    if not url.startswith('http'):
+        url = 'https://api.github.com' + url
+    body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
+    req = urllib.request.Request(url, data=body, method=method, headers={
+        'Authorization': f'Bearer {tok}', 'Accept': 'application/vnd.github+json', 'User-Agent': E.UA,
+        'X-GitHub-Api-Version': '2022-11-28', **({'Content-Type': ctype} if body is not None else {})})
+    for att in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=1800, context=E.ssl_ctx()) as r:
+                txt = r.read()
+                return json.loads(txt) if txt else None
+        except urllib.error.HTTPError as e:
+            if e.code in (500, 502, 503, 504) and att < 3:
+                time.sleep(5 * (att + 1))
+                continue
+            raise RuntimeError(f'GitHub {method} {url}: HTTP {e.code} {e.read()[:300]!r}')
+
+
+def meta_z_chastynoiu(meta, ch, tag, repo):
+    meta = meta or {'format': FORMAT, 'repo': repo, 'chastyny': {}}
+    c = {k: v for k, v in ch.items()}
+    c['tag'] = tag
+    meta['chastyny'][ch['chastyna']] = c
+    meta['onovleno'] = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
+    meta['repo'] = repo
+    return meta
+
+
+def cmd_publikuj(a):
+    d = os.path.abspath(a.dir)
+    ch = json.load(open(os.path.join(d, 'chastyna.json'), encoding='utf-8'))
+    pref = 'a' if ch['chastyna'] == 'arkhiv' else 'p'
+    tag = f"{pref}-{ch['zibrano'].replace('-', '').replace(':', '').replace('T', '-')}"
+    names = sorted(ch['files']) + ['chastyna.json']
+    if a.lokalno:                                  # «публікація» в теку: <тека>/<tag>/файли + <тека>/meta.json
+        root = os.path.abspath(a.lokalno)
+        os.makedirs(os.path.join(root, tag), exist_ok=True)
+        for n in names:
+            shutil.copy(os.path.join(d, n), os.path.join(root, tag, n))
+        mp = os.path.join(root, 'meta.json')
+        meta = json.load(open(mp, encoding='utf-8')) if os.path.exists(mp) else None
+        meta = meta_z_chastynoiu(meta, ch, tag, a.repo or 'lokalno')
+        json.dump(meta, open(mp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        stari = sorted(t for t in os.listdir(root) if t.startswith(pref + '-') and t != tag)
+        for t in stari[:max(0, len(stari) - (a.zalyshyty - 1))]:
+            shutil.rmtree(os.path.join(root, t), ignore_errors=True)
+        log(f'Опубліковано локально: {root}/{tag} ({len(names)} файлів), meta.json оновлено')
+        return
+    repo = a.repo
+    tok = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    if not tok and shutil.which('gh'):
+        return publikuj_gh(d, ch, tag, names, repo, a.zalyshyty)
+    tok = token()
+    rel = api('POST', f'/repos/{repo}/releases', tok, {
+        'tag_name': tag, 'name': f"Індекс ЄДРСР: {ch['chastyna']}, роки {ch['roky'][0]}–{ch['roky'][-1]}, збірка {ch['zibrano']}",
+        'body': f"Автор: {E.AUTHOR}. Метадані ЄДРСР (відкриті дані ДСА), розкладені для швидких вибірок edrsr.py. "
+                f"Джерела за роками — у chastyna.json. Збирач edrsr_indeks.py {VERSION}.", 'make_latest': 'false'})
+    up = rel['upload_url'].split('{')[0]
+    t = time.time()
+    for i, n in enumerate(names, 1):
+        with open(os.path.join(d, n), 'rb') as f:
+            data = f.read()
+        api('POST', f'{up}?name={urllib.request.quote(n)}', tok, raw=data,
+            ctype='application/json' if n.endswith('.json') else 'application/octet-stream')
+        if i % 25 == 0:
+            log(f'  завантажено {i}/{len(names)} за {time.time() - t:.0f} с')
+    # meta.json у main — лише після того, як усі файли релізу на місці
+    try:
+        cur = api('GET', f'/repos/{repo}/contents/meta.json', tok)
+        import base64
+        meta = json.loads(base64.b64decode(cur['content']))
+        sha = cur['sha']
+    except RuntimeError as e:
+        if 'HTTP 404' not in str(e):
+            raise
+        meta, sha = None, None
+    meta = meta_z_chastynoiu(meta, ch, tag, repo)
+    import base64
+    api('PUT', f'/repos/{repo}/contents/meta.json', tok, {
+        'message': f"meta.json: {ch['chastyna']} {tag}", 'content': base64.b64encode(
+            json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode(),
+        'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'},
+        **({'sha': sha} if sha else {})})
+    # старі релізи цієї частини: лишити --zalyshyty (разом із новим)
+    rels = [r for r in api('GET', f'/repos/{repo}/releases?per_page=100', tok) if r['tag_name'].startswith(pref + '-')]
+    rels.sort(key=lambda r: r['tag_name'], reverse=True)
+    for r in rels[a.zalyshyty:]:
+        api('DELETE', f"/repos/{repo}/releases/{r['id']}", tok)
+        api('DELETE', f"/repos/{repo}/git/refs/tags/{r['tag_name']}", tok)
+        log(f"  видалено старий реліз {r['tag_name']}")
+    log(f'Опубліковано: {repo} реліз {tag}, {len(names)} файлів за {time.time() - t:.0f} с; meta.json оновлено')
+
+
+README_INDEKS = """# edrsr-indeks
+
+Індекс метаданих Єдиного державного реєстру судових рішень для швидких вибірок скриптом
+[edrsr.py](https://github.com/viacheslavpleskach-cpu/edrsr-tool) (скіл «edrsr-court-decisions»).
+
+Автор: В'ячеслав Плескач.
+
+Джерело даних — відкриті дані ДСА України: річні набори «Єдиний державний реєстр судових рішень за РРРР рік»
+(https://court.gov.ua/opendata/, резерв — https://data.gov.ua). Дані не змінюються, лише розкладаються
+інакше; джерело і дата архіву за кожен рік — у `chastyna.json` релізу та в `meta.json`.
+
+- `meta.json` (тут, у main) — опис чинних частин індексу: релізи, роки, джерела, кількість документів, файли з sha256.
+- Релізи `a-…` — архівна частина (давні роки, щотижня), `p-…` — поточна (минулий і поточний рік, щоночі).
+- Формат і збирання — README репозиторію edrsr-tool (розділ «Індекс»), збирач `edrsr_indeks.py`.
+"""
+
+
+def publikuj_gh(d, ch, tag, names, repo, zalyshyty):
+    """Публікація через GitHub CLI (gh) — коли токена в змінних немає, а gh авторизований."""
+    def gh(*args, inp=None):
+        r = subprocess.run(['gh', *args], input=inp, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"gh {' '.join(args[:3])}: {r.stderr.strip()[:300]}")
+        return r.stdout
+    t = time.time()
+    gh('release', 'create', tag, '--repo', repo, '--latest=false',
+       '--title', f"Індекс ЄДРСР: {ch['chastyna']}, роки {ch['roky'][0]}–{ch['roky'][-1]}, збірка {ch['zibrano']}",
+       '--notes', f"Автор: {E.AUTHOR}. Метадані ЄДРСР (відкриті дані ДСА), розкладені для швидких вибірок edrsr.py. "
+                  f"Джерела за роками — у chastyna.json. Збирач edrsr_indeks.py {VERSION}.")
+    paths = [os.path.join(d, n) for n in names]
+    for i in range(0, len(paths), 40):
+        gh('release', 'upload', tag, '--repo', repo, *paths[i:i + 40])
+        log(f'  завантажено {min(i + 40, len(paths))}/{len(paths)} за {time.time() - t:.0f} с')
+    import base64
+    def put(path, text, msg):
+        try:
+            cur = json.loads(gh('api', f'repos/{repo}/contents/{path}'))
+            sha, old = cur['sha'], base64.b64decode(cur['content']).decode()
+        except RuntimeError:
+            sha, old = None, None
+        if old is not None and path != 'meta.json':
+            return old
+        body = {'message': msg, 'content': base64.b64encode(text.encode()).decode(),
+                'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'}}
+        if sha:
+            body['sha'] = sha
+        gh('api', '-X', 'PUT', f'repos/{repo}/contents/{path}', '--input', '-', inp=json.dumps(body))
+        return old
+    put('README.md', README_INDEKS, 'README')
+    try:
+        meta = json.loads(base64.b64decode(json.loads(gh('api', f'repos/{repo}/contents/meta.json'))['content']))
+    except RuntimeError:
+        meta = None
+    meta = meta_z_chastynoiu(meta, ch, tag, repo)
+    put('meta.json', json.dumps(meta, ensure_ascii=False, indent=1), f"meta.json: {ch['chastyna']} {tag}")
+    pref = tag.split('-')[0] + '-'
+    tags = sorted((r['tagName'] for r in json.loads(gh('release', 'list', '--repo', repo, '--limit', '200', '--json', 'tagName'))
+                   if r['tagName'].startswith(pref)), reverse=True)
+    for old in tags[zalyshyty:]:
+        gh('release', 'delete', old, '--repo', repo, '--cleanup-tag', '-y')
+        log(f'  видалено старий реліз {old}')
+    log(f'Опубліковано (gh): {repo} реліз {tag}, {len(names)} файлів за {time.time() - t:.0f} с; meta.json оновлено')
+
+
+def main():
+    E.utf8_streams()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    b = sp.add_parser('build')
+    b.add_argument('--chastyna', choices=['arkhiv', 'potochna'], required=True)
+    b.add_argument('--out', required=True)
+    b.add_argument('--roky', help='інші роки, ніж типові для частини (напр. 2021-2026 для перевірки)')
+    b.add_argument('--local', help='тека з архівами edrsr_data_РРРР.zip')
+    b.add_argument('--dzherelo', choices=['auto', 'portal', 'dsa'], default='auto')
+    b.add_argument('--cache', help='тека кешу річних архівів (типово ~/.cache/edrsr)')
+    b.add_argument('--memory', default='4GB', help='ліміт пам\'яті DuckDB (NAS з 8 ГБ — 4GB)')
+    b.add_argument('--temp', help='тимчасова тека (типово <out>.tmp; потрібно місце ~2× розміру частини)')
+    b.add_argument('--novi-dniv', type=int, default=30, help='за скільки днів робити файли novi_* (типово 30)')
+    p = sp.add_parser('perevir')
+    p.add_argument('--dir', required=True)
+    p.add_argument('--sha', action='store_true', help='також перерахувати sha256 усіх файлів')
+    u = sp.add_parser('publikuj')
+    u.add_argument('--dir', required=True)
+    u.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
+    u.add_argument('--zalyshyty', type=int, default=2, help='скільки релізів частини лишати (разом із новим)')
+    u.add_argument('--lokalno', help='«опублікувати» в теку замість GitHub (тести, перевірка на ПК)')
+    a = ap.parse_args()
+    if getattr(a, 'cache', None):
+        E.CACHE = os.path.abspath(a.cache)
+    {'build': cmd_build, 'perevir': cmd_perevir, 'publikuj': cmd_publikuj}[a.cmd](a)
+
+
+if __name__ == '__main__':
+    main()

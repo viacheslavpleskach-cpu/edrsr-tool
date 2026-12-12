@@ -24,6 +24,43 @@ cd ~ && python3 -I ~/edrsr_tool/edrsr.py --help
 (`plugins/edrsr-court-decisions/skills/edrsr-court-decisions/scripts/edrsr.py`) і в sdi-tools
 (`edrsr_vybirka.py`; оновлює `bash skil/onovyty-kopii.sh` у sdi-tools).
 
+## Індекс edrsr-indeks
+
+`edrsr_indeks.py` збирає з річних архівів ЄДРСР індекс для швидких вибірок і публікує його в GitHub Releases
+публічного репозиторію https://github.com/viacheslavpleskach-cpu/edrsr-indeks (`meta.json` у main описує чинні релізи).
+`edrsr.py` 4.0 читає його сам (`--dzherelo auto`): `meta --case`, `meta --court/--court-name`, `doc --id`, `nove`.
+
+**Частини.** `arkhiv` — 2006 … позаминулий рік (перебудова щотижня); `potochna` — минулий і поточний рік (щоночі).
+Якщо поточну частину зібрано понад 2 доби тому, `edrsr.py` бере її роки з річних архівів.
+
+**Файли частини** (колонки — як у річному архіві, рядки, плюс `k` — ключ справи і `archive_year`):
+
+| Файл | Розкладка | Для чого |
+|---|---|---|
+| `sprava_000…127.parquet` | шард = `int(md5(k)[:8], 16) % 128`, сортування за `k`, датою | `meta --case`, `doc` |
+| `sud_00…63.parquet` | `court_code % 64`, сортування за судом, суддею, датою | `meta --court`, `--court-name` |
+| `doc_NNNN.parquet` | `doc_id // 500000`; лише `doc_id`, `k`, `archive_year` | `doc --id` |
+| `novi_РРРР-ММ-ДД.parquet` | документи, оприлюднені (`date_publ`) того дня, останні 30 днів | `nove` |
+| `zvedennia_suddi.parquet` | суд × суддя × місяць надходження × форма: документів, вилучених, затримка надсилання (медіана, 90-й перцентиль, максимум) | аналітика |
+| `*.csv`, `chastyna.json` | довідники найновішого року; опис частини (роки, джерела, кількість, межі doc_id, sha256 файлів) | |
+
+Ключ справи `k` — `edrsr.case_key` (без усіх пробільних символів і регістру, без кінцевого літерного суфікса); формула шарда
+та сама, що в `stan_poshuk.py` (sdi-tools).
+
+**Збирання і публікація** (ПК чи NAS; `edrsr.py` лежить поруч; залежності — як для `edrsr.py`):
+
+```bash
+python3 edrsr_indeks.py build --chastyna arkhiv --out indeks_arkhiv --memory 4GB --temp <тека з місцем>
+python3 edrsr_indeks.py perevir --dir indeks_arkhiv --sha
+GH_TOKEN=<токен> python3 edrsr_indeks.py publikuj --dir indeks_arkhiv
+```
+
+Токен — fine-grained, лише репозиторій edrsr-indeks, дозвіл Contents: Read and write. Без токена, але з авторизованим
+GitHub CLI (`gh`) публікація йде через нього. `publikuj --lokalno <тека>` — «публікація» в теку (перевірка без GitHub);
+`edrsr.py` читає таку теку, якщо задати `EDRSR_INDEKS=<тека>`. Розмір: ~68 МБ на мільйон документів
+(поточна частина 2025–2026 — 1,2 ГБ, увесь реєстр 2006–2026 — орієнтовно 9,5 ГБ); збирання — ~3 хв на 18 млн документів
+(хмарне середовище, 2 ядра) без часу завантаження архівів.
+
 ## Тести
 
 Офлайн-тести (без мережі; архіви-фікстури генеруються в тимчасовій теці, кеш окремий):

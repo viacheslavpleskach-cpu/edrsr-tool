@@ -3,7 +3,7 @@
 Автор: В'ячеслав Плескач. Запуск: python3 -m unittest discover -s tests -v (потрібні duckdb, openpyxl).
 Архіви-фікстури генеруються в тимчасовій теці; кеш — окремий (EDRSR_CACHE), справжній ~/.cache/edrsr не зачіпається.
 """
-import csv, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import csv, glob, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, 'edrsr.py')
@@ -212,6 +212,94 @@ class LockTests(unittest.TestCase):
         finally:
             shutil.rmtree(E.CACHE, ignore_errors=True)
             E.CACHE = old
+
+
+class IndeksTests(unittest.TestCase):
+    """4.0: індекс з фікстур (edrsr_indeks.py build → perevir → publikuj --lokalno) і читання без річних архівів."""
+    @classmethod
+    def setUpClass(cls):
+        import datetime as dt
+        cls.tmp = tempfile.mkdtemp(prefix='edrsr_ix_')
+        cls.local = os.path.join(cls.tmp, 'arkhivy')
+        os.makedirs(cls.local)
+        Y = E.this_year()
+        cls.sjogodni = dt.date.today().isoformat()
+        for y in range(2024, Y + 1):
+            rows = [list(r) for r in DOCS.get(y, [])]
+            if y == Y:                      # документ, оприлюднений сьогодні (для nove)
+                rows.append(['149999999', '2606', '5', '2', '100', '757/1/26-к', cls.sjogodni + ' 00:00:00+02',
+                             cls.sjogodni + ' 00:00:00+02', 'Вовк С. В.', 'https://od.reyestr.court.gov.ua/files/9.rtf', '1',
+                             cls.sjogodni + ' 10:00:00+02'])
+            make_zip(os.path.join(cls.local, f'edrsr_data_{y}.zip'), y, rows=rows)
+        cls.env = dict(os.environ, EDRSR_CACHE=os.path.join(cls.tmp, 'cache_build'))
+        ix = os.path.join(ROOT, 'edrsr_indeks.py')
+        pub = os.path.join(cls.tmp, 'pub')
+        for ch, extra in (('arkhiv', ['--roky', f'2024-{max(2024, Y - 2)}']), ('potochna', [])):
+            out = os.path.join(cls.tmp, ch)
+            for args in (['build', '--chastyna', ch, '--out', out, '--local', cls.local, '--memory', '1GB', *extra],
+                         ['perevir', '--dir', out, '--sha'], ['publikuj', '--dir', out, '--lokalno', pub]):
+                r = subprocess.run([sys.executable, '-I', ix, *args], env=cls.env, capture_output=True,
+                                   encoding='utf-8', errors='replace', timeout=600)
+                assert r.returncode == 0, r.stderr
+        # читання: окремий кеш без річних архівів — усе має прийти з індексу
+        cls.renv = dict(os.environ, EDRSR_CACHE=os.path.join(cls.tmp, 'cache_read'), EDRSR_INDEKS=pub)
+        cls.work = os.path.join(cls.tmp, 'work')
+        os.makedirs(cls.work)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def run_ix(self, *args):
+        r = subprocess.run([sys.executable, '-I', SCRIPT, *args, '--dzherelo', 'indeks'], cwd=self.work, env=self.renv,
+                           capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def read(self, name):
+        with open(os.path.join(self.work, name), encoding='utf-8', newline='') as f:
+            return list(csv.DictReader(f, delimiter='\t'))
+
+    def test_meta_case(self):
+        self.run_ix('meta', '--case', '757/28368/24-к', '--out', 'c.tsv')
+        self.assertEqual(sorted(x['doc_id'] for x in self.read('c.tsv')), ['120000001', '120000004', '125000001'])
+        with open(os.path.join(self.work, 'c.tsv.dzherela.txt'), encoding='utf-8') as f:
+            self.assertIn('індекс edrsr-indeks', f.read())
+        self.assertFalse(glob.glob(os.path.join(self.tmp, 'cache_read', 'x*')), 'річні архіви не мали завантажуватись')
+
+    def test_meta_nbsp_and_court(self):
+        self.run_ix('meta', '--years', '2024', '--case', '280/8549/24', '--out', 'n.tsv')
+        self.assertEqual([x['doc_id'] for x in self.read('n.tsv')], ['120000003'])
+        self.run_ix('meta', '--years', '2024-2025', '--court-name', 'Печерський районний', '--judge', 'Вовк С. В.', '--out', 'j.tsv')
+        self.assertEqual(sorted(x['doc_id'] for x in self.read('j.tsv')), ['120000003', '125000002'])
+
+    def test_doc(self):
+        self.run_ix('doc', '--id', '125000002, https://reyestr.court.gov.ua/Review/120000004', '--out', 'd.tsv')
+        self.assertEqual(sorted(x['cause_num'] for x in self.read('d.tsv')), ['10/б-711', '757/28368/24'])
+
+    def test_stale_current_part_falls_back(self):
+        pub = os.path.join(self.tmp, 'pub')
+        stale = os.path.join(self.tmp, 'pub_stale')
+        shutil.copytree(pub, stale)
+        mp = os.path.join(stale, 'meta.json')
+        with open(mp, encoding='utf-8') as f:
+            meta = json.load(f)
+        meta['chastyny']['potochna']['zibrano_utc'] -= 3 * 86400
+        with open(mp, 'w', encoding='utf-8') as f:
+            json.dump(meta, f)
+        old = (E.INDEKS, E._IX, E.SOURCE, list(E.UVAGA))
+        try:
+            E.INDEKS, E._IX, E.SOURCE = stale, None, 'auto'
+            self.assertIsNone(E.ix_chastyna_roku(E.this_year()))          # поточні роки — з річних архівів
+            self.assertIsNotNone(E.ix_chastyna_roku(2024))                # давні — з індексу
+            self.assertTrue(any('понад 2 доби' in u for u in E.UVAGA))
+        finally:
+            E.INDEKS, E._IX, E.SOURCE = old[0], old[1], old[2]
+            E.UVAGA[:] = old[3]
+
+    def test_nove(self):
+        self.run_ix('nove', '--dniv', '2', '--court', '2606', '--out', 'nv.tsv')
+        self.assertEqual([x['doc_id'] for x in self.read('nv.tsv')], ['149999999'])
 
 
 if __name__ == '__main__':
