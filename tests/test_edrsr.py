@@ -142,6 +142,33 @@ class ErdrTests(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class Fix411Tests(unittest.TestCase):
+    def test_html_to_text(self):
+        raw = ('<html><head><style>BODY { mso-paper-source: 0; }</style><script>function OnLoad(){}</script></head>'
+               '<body><p>Справа&nbsp;№ 4/371-06</p><!-- коментар --><p>Суддя&nbsp;&nbsp;Білоус В.В.</p></body></html>')
+        t = E.html_to_text(raw)
+        self.assertNotIn('mso-', t)
+        self.assertNotIn('OnLoad', t)
+        self.assertNotIn('&nbsp;', t)
+        self.assertIn('Справа № 4/371-06', t)
+        self.assertIn('Суддя Білоус В.В.', t)
+
+    def test_doc_ids(self):
+        self.assertEqual(E.doc_ids('https://reyestr.court.gov.ua/Review/22400000-190h9jwst9, 4504, '
+                                   'https://reyestr.court.gov.ua/Review/133055529'), {'22400000', '4504', '133055529'})
+
+    def test_davni_web_url(self):
+        d = tempfile.mkdtemp(prefix='web_')
+        try:
+            E.UVAGA.clear()
+            cols = ['doc_id', 'doc_url', 'web_url']
+            E.write_tsv(os.path.join(d, 'x.tsv'), cols, [['327681', 'u', ''], ['133051969', 'u', 'https://x']])
+            self.assertTrue(any('1 давніх документів' in u for u in E.UVAGA))
+            self.assertIn('>= 23900000', E.SELECT_OUT)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class DocYearTests(unittest.TestCase):
     def test_bounds(self):
         m = {2006: (2, 1472696), 2007: (39579, 6423999), 2025: (124175905, 133050995), 2026: (133050996, 142295374)}

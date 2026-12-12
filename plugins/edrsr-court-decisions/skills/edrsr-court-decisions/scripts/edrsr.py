@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.1 (12.12.2026): команда zatrymka — затримка надсилання до реєстру по судді на тлі
+Автор: В'ячеслав Плескач. Версія 4.1.1 (13.12.2026): попередження про тезок і тоді, коли записи ПІБ, що збіглися,
+мають різні ініціали (раніше — лише різні повні ПІБ); для документів з doc_id до 23,9 млн (≈ до кінця травня 2012 р.)
+посилання на reyestr.court.gov.ua не формується — сайт за цим номером показує інше рішення (в Excel — посилання на текст),
+а doc --id попереджає про таке посилання; HTML-тексти давніх рішень — без стилів і скриптів, повні не позначаються
+неповними; doc --id розпізнає короткі номери й нові адреси сайту з хвостом «-<код>». Версія 4.1 (12.12.2026): команда zatrymka — затримка надсилання до реєстру по судді на тлі
 суду (медіана, p90, максимум, частка понад поріг, рейтинг суддів, помісячно, топ документів); команда erdr — номери
 ЄРДР у текстах вибірки і справи зі спільним номером (описки — окремим файлом); meta/all --case-file — номери справ з
 файла (TSV/CSV з колонкою case_number чи cause_num, напр. вивід protokoly_poshuk.py, або список).
@@ -90,7 +94,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.1'
+VERSION = '4.1.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -871,10 +875,15 @@ def resolve_court_names(con, names, soft=False):
 
 
 # ---------------------------------------------------------------- meta
+# 4.1.1: сайт reyestr.court.gov.ua за адресою Review/<doc_id> для давніх документів показує ІНШЕ рішення (перевірено
+# 13.12.2026: doc_id до 23,4 млн — 15 з 15 інших, від 23,9 млн — 9 з 9 тих самих; ≈ документи, що надійшли до кінця
+# травня 2012 р.). Дані й тексти (od.reyestr) правильні — посилання на сайт для них не формується.
+WEB_VID = 23_900_000
 SELECT_OUT = """d.doc_id, d.cause_num, substr(d.adjudication_date,1,10) AS adjudication_date, substr(d.receipt_date,1,10) AS receipt_date,
        d.judge, d.court_code, c.name AS court_name, d.judgment_code, f.name AS judgment_form,
        d.justice_kind, k.name AS justice_kind_name, d.category_code, ct.name AS category_name,
-       d.status, d.doc_url, 'https://reyestr.court.gov.ua/Review/' || d.doc_id AS web_url, d.archive_year,
+       d.status, d.doc_url, CASE WHEN TRY_CAST(d.doc_id AS BIGINT) >= 23900000 THEN 'https://reyestr.court.gov.ua/Review/' || d.doc_id
+                                 ELSE '' END AS web_url, d.archive_year,
        substr(d.date_publ,1,10) AS date_publ"""
 OUT_COLS = ('doc_id', 'cause_num', 'adjudication_date', 'receipt_date', 'judge', 'court_code', 'court_name', 'judgment_code',
             'judgment_form', 'justice_kind', 'justice_kind_name', 'category_code', 'category_name', 'status', 'doc_url',
@@ -884,6 +893,14 @@ JOINS = """LEFT JOIN courts c ON c.court_code = d.court_code LEFT JOIN forms f O
 
 
 def write_tsv(path, cols, rows):
+    if 'web_url' in cols and 'doc_url' in cols:
+        wi, di = cols.index('web_url'), cols.index('doc_id')
+        bez = sum(1 for r in rows if not r[wi] and str(r[di]).isdigit())
+        if bez:
+            mezha = f'{WEB_VID:,}'.replace(',', ' ')
+            uvaga(f'для {bez} давніх документів (doc_id до {mezha}, надійшли до ≈ кінця травня 2012 р.) посилання на '
+                  'reyestr.court.gov.ua не формується: сайт за цим номером показує інше рішення; текст — за посиланням '
+                  'od.reyestr (doc_url), на сайті такий документ шукати пошуком')
     with open(path, 'w', encoding='utf-8', newline='') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n')
         w.writerow(cols)
@@ -1232,8 +1249,16 @@ def cmd_meta(a):
         log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
         for v, n in sorted(cnt.items(), key=lambda x: -x[1]):
             log(f'  {n:>6}  {v}')
+        hrupy = []                                # 4.1.1: записи, що не збігаються між собою, — різні особи
+        for v in sorted(cnt, key=lambda v: -cnt[v]):
+            g = next((g for g in hrupy if all(judge_match(x, v) for x in g)), None)
+            (g.append(v) if g else hrupy.append([v]))
         if len({tuple(sorted(jparse(v)[1])) for v in cnt if jparse(v)[1]}) > 1:
             uvaga('кілька різних повних ПІБ судді — можливі тезки; звузьте --court/--court-name або вкажіть повне ПІБ')
+        elif len(hrupy) > 1:
+            uvaga(f'записи ПІБ, що збіглися, належать щонайменше {len(hrupy)} різним суддям (різні ініціали): '
+                  + '; '.join(' / '.join(g) + f' — {sum(cnt[v] for v in g)}' for g in hrupy[:6])
+                  + '. Вкажіть ініціали чи повне ПІБ')
         by = {}
         for r in rows:
             by.setdefault(r[4], {}).setdefault(r[6] or r[5], 0)
@@ -1278,11 +1303,32 @@ def years_of_doc(i, m=None):
     return sorted(ys, reverse=True)
 
 
+def doc_ids(tekst):
+    """4.1.1: doc_id з переліку через кому: з посилання — число після «Review/» (нові адреси сайту мають хвіст
+    «-<код>», цифри якого не є номером), інакше — ціле число будь-якої довжини (давні номери 2006 р. — 3–4 цифри)."""
+    ids = set()
+    for x in tekst.split(','):
+        x = x.strip()
+        m = re.search(r'Review/(\d+)', x)
+        if m:
+            ids.add(m.group(1))
+        elif re.fullmatch(r'\d+', x):
+            ids.add(x)
+        else:
+            ids.update(re.findall(r'(?<![\w-])\d{5,}(?![\w-])', x))
+    return {i.lstrip('0') or '0' for i in ids}
+
+
 def cmd_doc(a):
     duckdb = need('duckdb')
-    ids = sorted({m for x in a.id.split(',') for m in re.findall(r'\d{5,}', x)}, key=int)
+    ids = sorted(doc_ids(a.id), key=int)
     if not ids:
         sys.exit('Не знайдено doc_id (очікується число або посилання …/Review/<id>)')
+    davni = [i for i in ids if int(i) < WEB_VID]
+    if davni:
+        uvaga(f'doc_id {", ".join(davni[:5])}{" …" if len(davni) > 5 else ""}: для номерів до 23,9 млн (≈ до кінця травня '
+              '2012 р.) сайт reyestr.court.gov.ua за посиланням Review/<номер> показує ІНШЕ рішення, ніж запис відкритих '
+              'даних з тим самим номером. Якщо номер узято з посилання на сайт — звірте справу, суд і дату з карткою на сайті')
     con = duckdb.connect()
     found, used, left = [], [], set(ids)
     cols = None
@@ -1437,6 +1483,20 @@ def read_tsv(path):
         return list(csv.DictReader(f, delimiter='\t'))
 
 
+def html_to_text(raw):
+    """4.1.1: тексти давніх рішень (2006–2016 рр. і частина 2019 р.) — HTML (Word): без стилів, скриптів, коментарів
+    і HTML-сутностей; абзаци зберігаються. До 4.1.1 у тексті лишалися CSS, JavaScript і «&nbsp;»."""
+    import html as _html
+    t = re.sub(r'(?is)<(script|style|xml)\b[^>]*>.*?</\1\s*>', ' ', raw)
+    t = re.sub(r'(?s)<!--.*?-->', ' ', t)
+    t = re.sub(r'(?i)<br\s*/?>|</(p|div|tr|li|h\d|table)\s*>', '\n', t)
+    t = re.sub(r'<[^>]+>', ' ', t)
+    t = _html.unescape(t).replace('\xa0', ' ')
+    t = re.sub(r'[ \t\r\f\v]+', ' ', t)
+    t = re.sub(r' *\n *', '\n', t)
+    return re.sub(r'\n{3,}', '\n\n', t).strip() + '\n'
+
+
 def cmd_texts(a):
     need('striprtf')
     import importlib
@@ -1460,7 +1520,7 @@ def cmd_texts(a):
                     open(os.path.join(a.dir, r['doc_id'] + '.rtf'), 'wb').write(data)
                 raw = data.decode('cp1251', 'replace')
                 is_rtf = raw.lstrip().startswith('{\\rtf')
-                txt = sr.rtf_to_text(raw, errors='ignore') if is_rtf else re.sub(r'<[^>]+>', ' ', raw)
+                txt = sr.rtf_to_text(raw, errors='ignore') if is_rtf else html_to_text(raw)
                 open(os.path.join(a.dir, r['doc_id'] + '.txt'), 'w', encoding='utf-8').write(txt)
                 if not is_rtf:                       # 3.11: старі тексти (2019 р.) — часто обрізаний HTML без змісту
                     open(os.path.join(a.dir, r['doc_id'] + '.html.flag'), 'w').close()
@@ -1499,6 +1559,7 @@ def cmd_texts(a):
 
 
 MIN_ZNAKIV = 300   # 3.11: текст коротший — «майже порожній»
+MIN_ZNAKIV_HTML = 1000        # 4.1.1: HTML коротший — імовірно обрізаний (2019 р.); довший — повний текст давнього рішення
 
 
 def nepovni_teksty(dirpath, ids):
@@ -1509,8 +1570,8 @@ def nepovni_teksty(dirpath, ids):
         if not os.path.exists(p):
             continue
         n = len(re.sub(r'\s+', ' ', open(p, encoding='utf-8', errors='replace').read()).strip())
-        if os.path.exists(os.path.join(dirpath, i + '.html.flag')):
-            res[i] = f'HTML замість RTF ({n} знаків) — перевірити повноту'
+        if os.path.exists(os.path.join(dirpath, i + '.html.flag')) and n < MIN_ZNAKIV_HTML:
+            res[i] = f'HTML замість RTF, лише {n} знаків — перевірити повноту'   # 4.1.1: повний HTML не позначається
         elif n < MIN_ZNAKIV:
             res[i] = f'майже порожній текст ({n} знаків)'
     return res
@@ -1592,11 +1653,12 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
             if k in DATY:
                 v = _data(v) or v
             elif k == 'web_url':
-                v = 'відкрити'
+                v = 'відкрити' if r.get('web_url') else ('текст (od.reyestr)' if r.get('doc_url') else '')
             vals.append(v)
         ws.append([i] + vals)
         cell = ws.cell(row=i + 1, column=keys.index('web_url') + 1)
-        cell.hyperlink = r.get('web_url', '')
+        if r.get('web_url') or r.get('doc_url'):
+            cell.hyperlink = r.get('web_url') or r.get('doc_url')
         cell.font = Font(color='0563C1', underline='single')
         for k in DATY:
             if k in keys:
@@ -1848,7 +1910,8 @@ def cmd_zatrymka(a):
         for r in top:
             w4.append([r['_z'], r['cause_num'], _data(r['adjudication_date']), _data(r['receipt_date']),
                        _data(r.get('date_publ')), r['judgment_form'], r['justice_kind_name'], r['judge'], r['web_url']])
-            w4.cell(w4.max_row, 9).hyperlink = r['web_url']
+            if r['web_url']:
+                w4.cell(w4.max_row, 9).hyperlink = r['web_url']
         for c in 'CDE':
             for cell in w4[c][1:]:
                 cell.number_format = 'DD.MM.YYYY'
