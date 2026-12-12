@@ -111,6 +111,37 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(E.years_from_case(['2-1/99'])[0], 2006)          # 1999 → архіви лише з 2006
 
 
+class ErdrTests(unittest.TestCase):
+    def test_nomery(self):
+        t = ('у кримінальному провадженні № 12024000000000994, внесеному до ЄРДР 01.02.2024, та № 42022 0000 0000 0012; '
+             'телефон 380671234567890; провадження № 1202500000000565')
+        self.assertEqual(E.erdr_nomery(t), ['12024000000000994', '42022000000000012'])
+        self.assertEqual(E.OPYSKA_RE.findall(t)[-1], '1202500000000565')
+
+    def test_cmd(self):
+        d = tempfile.mkdtemp(prefix='erdr_')
+        try:
+            cols = ['doc_id', 'cause_num', 'adjudication_date', 'court_name', 'judge', 'judgment_form', 'web_url']
+            rows = [['1', '757/1/25-к', '2025-01-01'], ['2', '757/2/25-к', '2025-01-02'], ['3', '757/3/25-к', '2025-01-03']]
+            with open(os.path.join(d, 'v.tsv'), 'w', encoding='utf-8') as f:
+                f.write(tsv([cols] + [r + ['Суд', 'Суддя', 'Ухвала', 'u'] for r in rows]))
+            os.makedirs(os.path.join(d, 't'))
+            for i, t in (('1', 'провадження № 12024000000000994'), ('2', 'ЄРДР № 12024000000000994'),
+                         ('3', 'кримінального провадження № 420120000000000016')):
+                with open(os.path.join(d, 't', i + '.txt'), 'w', encoding='utf-8') as f:
+                    f.write(t)
+            r = subprocess.run([sys.executable, '-I', SCRIPT, 'erdr', '--in', 'v.tsv', '--dir', 't', '--out', 'e.tsv'],
+                               cwd=d, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(d, 'e.tsv'), encoding='utf-8') as f:
+                e = list(csv.DictReader(f, delimiter='\t'))
+            self.assertEqual({x['cause_num'] for x in e}, {'757/1/25-к', '757/2/25-к'})
+            self.assertEqual(e[0]['sprav'], '2')
+            self.assertTrue(os.path.exists(os.path.join(d, 'e.opysky.tsv')))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class DocYearTests(unittest.TestCase):
     def test_bounds(self):
         m = {2006: (2, 1472696), 2007: (39579, 6423999), 2025: (124175905, 133050995), 2026: (133050996, 142295374)}
@@ -161,6 +192,28 @@ class CliTests(Base):
     def test_doc_with_years(self):
         self.run_cli('doc', '--id', 'https://reyestr.court.gov.ua/Review/125000002', '--years', '2025', '--out', 'd.tsv')
         self.assertEqual([x['cause_num'] for x in self.read('d.tsv')], ['10/б-711'])
+
+    def test_case_file(self):
+        with open(os.path.join(self.work, 'spr.tsv'), 'w', encoding='utf-8') as f:
+            f.write('court_code\tcase_number\n4874\t757/28368/24-к\n4874\t10/б-711\n4874\t757/28368/24-к\n')
+        r = self.run_cli('meta', '--years', '2024-2025', '--case-file', 'spr.tsv', '--court', '2606', '--out', 'cf.tsv')
+        self.assertIn('Номерів справ з файла spr.tsv: 2', r.stderr)
+        rows = self.read('cf.tsv')
+        self.assertIn('10/б-711', {x['cause_num'] for x in rows})
+        self.assertNotIn('4824', {x['court_code'] for x in rows})
+        self.assertEqual(E.spravy_z_failu(os.path.join(self.work, 'spr.tsv')), ['757/28368/24-к', '10/б-711'])
+
+    def test_zatrymka(self):
+        r = self.run_cli('zatrymka', '--years', '2024-2025', '--court', '2606', '--judge', 'Вовк С.В.', '--min-dok', '1',
+                         '--out', 'z')
+        with open(os.path.join(self.work, 'z.tsv.pidsumok.json'), encoding='utf-8') as f:
+            p = json.load(f)
+        self.assertEqual(p['suddia']['dokumentiv'], 2)
+        self.assertEqual(p['suddia']['mediana'], 1)
+        self.assertGreater(p['inshi']['max'], 200)
+        self.assertEqual(p['misce'], 3)          # Гридасова 253, Головко 5, Вовк 1
+        self.assertTrue(os.path.exists(os.path.join(self.work, 'z.xlsx')))
+        self.assertIn('не дата складення повного тексту', r.stderr)
 
     def test_report_xlsx(self):
         import datetime as dt, openpyxl

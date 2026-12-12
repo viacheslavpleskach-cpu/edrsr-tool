@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.0 (12.12.2026): індекс метаданих edrsr-indeks (GitHub Releases; збирає edrsr_indeks.py) —
+Автор: В'ячеслав Плескач. Версія 4.1 (12.12.2026): команда zatrymka — затримка надсилання до реєстру по судді на тлі
+суду (медіана, p90, максимум, частка понад поріг, рейтинг суддів, помісячно, топ документів); команда erdr — номери
+ЄРДР у текстах вибірки і справи зі спільним номером (описки — окремим файлом); meta/all --case-file — номери справ з
+файла (TSV/CSV з колонкою case_number чи cause_num, напр. вивід protokoly_poshuk.py, або список).
+Версія 4.0 (12.12.2026): індекс метаданих edrsr-indeks (GitHub Releases; збирає edrsr_indeks.py) —
 meta --case / --court / --court-name, doc --id і нова команда nove (документи, оприлюднені за останні N днів) беруть
 лише потрібні файли індексу замість річних архівів; роки, яких немає в індексі, і --svizhe для поточних років — з
 річних архівів, як раніше; --dzherelo indeks — лише індекс; попередження, якщо поточна частина старша за 2 доби.
@@ -45,6 +49,8 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
   meta    — відбір метаданих (суд, суддя в будь-якому записі ПІБ, вид, форма, інстанція, категорія, справа, дати) → TSV
   doc     — рішення за doc_id або посиланням reyestr.court.gov.ua/Review/<id> → TSV
   nove    — документи, оприлюднені за останні N днів (--dniv), з фільтрами справи, суду, судді → TSV (моніторинг)
+  zatrymka — затримка надсилання до реєстру: суддя на тлі суду → XLSX і TSV
+  erdr    — номери ЄРДР у завантажених текстах і справи вибірки зі спільним номером → TSV
   texts   — паралельне завантаження RTF за TSV і перетворення в TXT
   grep    — пошук за регулярним виразом у завантажених текстах → TSV збігів з фрагментами (+ відфільтрований TSV)
   report  — реєстр Excel і зведений PDF (із закладками) за TSV
@@ -61,6 +67,9 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
   python3 edrsr.py grep --in vovk.tsv --dir texts --pattern "скарг\\w* на постанову" --out hits.tsv
   python3 edrsr.py report --in hits.tsv.docs.tsv --dir texts --xlsx reiestr.xlsx --pdf rishennia.pdf
   python3 edrsr.py all --years 2025-2026 --case "761/7012/25" --name sprava_761_7012_25
+  python3 edrsr.py zatrymka --years 2025-2026 --court 2606 --judge "Вовк С.В." --from 2025-01-01 --out vovk_zatrymka
+  python3 edrsr.py erdr --in vovk.tsv --dir texts --out erdr.tsv
+  python3 edrsr.py meta --case-file kolehiia.tsv --court 4874 --years 2025-2026 --out kolehiia_rishennia.tsv
 
 Важливо:
   * Річні архіви групуються за роком НАДХОДЖЕННЯ до реєстру (receipt_date), а не ухвалення: --years має охоплювати
@@ -81,7 +90,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.0'
+VERSION = '4.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1073,9 +1082,36 @@ def ix_lst(paths):
     return '[' + ','.join(sq(p) for p in paths) + ']'
 
 
+def spravy_z_failu(path):
+    """4.1: номери справ з файла — TSV/CSV з колонкою case_number, cause_num або «номер справи» (вивід
+    protokoly_poshuk.py, stan_poshuk.py, meta), інакше — перша колонка; або простий список, по номеру в рядку."""
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        tekst = f.read()
+    rjadky = [r for r in tekst.splitlines() if r.strip()]
+    if not rjadky:
+        return []
+    rozd = '\t' if '\t' in rjadky[0] else (';' if ';' in rjadky[0] else (',' if ',' in rjadky[0] and '/' not in rjadky[0] else None))
+    if rozd:
+        shapka = [h.strip().lower() for h in rjadky[0].split(rozd)]
+        kol = next((shapka.index(h) for h in ('case_number', 'cause_num', 'номер справи', 'nomer_spravy', 'sprava')
+                    if h in shapka), None)
+        dani = [r.split(rozd) for r in (rjadky[1:] if kol is not None or not re.search(r'\d', rjadky[0]) else rjadky)]
+        vals = [r[kol or 0].strip() for r in dani if len(r) > (kol or 0)]
+    else:
+        vals = [r.strip() for r in rjadky]
+    return list(dict.fromkeys(v for v in vals if v and re.search(r'\d', v)))
+
+
 def cmd_meta(a):
     duckdb = need('duckdb')
     cs = [c.strip() for c in (a.case or '').split(',') if c.strip()]
+    if getattr(a, 'case_file', None):
+        z_failu = spravy_z_failu(a.case_file)
+        if not z_failu:
+            sys.exit(f'У файлі {a.case_file} немає номерів справ.')
+        log(f'Номерів справ з файла {a.case_file}: {len(z_failu)}')
+        cs = list(dict.fromkeys(cs + z_failu))
+        a.case = ','.join(cs)
     if a.years:
         years = parse_years(a.years)
     else:
@@ -1679,6 +1715,232 @@ def cmd_all(a):
     cmd_report(a)
 
 
+# ---------------------------------------------------------------- zatrymka (4.1)
+def _dni(d1, d2):
+    import datetime as dt
+    try:
+        return (dt.date.fromisoformat(d2[:10]) - dt.date.fromisoformat(d1[:10])).days
+    except (TypeError, ValueError):
+        return None
+
+
+def _stat(xs, porih):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return {'dokumentiv': 0}
+    def q(p):
+        i = (len(xs) - 1) * p
+        lo = int(i)
+        return round(xs[lo] + (xs[min(lo + 1, len(xs) - 1)] - xs[lo]) * (i - lo), 1)
+    return {'dokumentiv': len(xs), 'mediana': q(0.5), 'p90': q(0.9), 'max': xs[-1],
+            'chastka_ponad_porih': round(100 * sum(x > porih for x in xs) / len(xs), 1)}
+
+
+def cmd_zatrymka(a):
+    """Затримка надсилання до реєстру (дата надходження − дата ухвалення) по судді на тлі суду: медіана, 90-й
+    перцентиль, максимум, частка понад поріг; рейтинг суддів суду; топ документів судді. Вибірка суду — як у meta
+    (з індексу, якщо є), без фільтра судді; суддю зіставляє judge_match."""
+    if not (a.court or a.court_name):
+        sys.exit('Задайте суд (--court або --court-name): затримку судді порівнюють із судом.')
+    if not a.judge:
+        sys.exit('Задайте --judge.')
+    osnova = re.sub(r'\.(tsv|xlsx)$', '', a.out)
+    suddia, a.judge = a.judge, None
+    a.out = osnova + '.sud.tsv'
+    cmd_meta(a)
+    rows = read_tsv(a.out)
+    for r in rows:
+        r['_z'] = _dni(r.get('adjudication_date'), r.get('receipt_date'))
+    nezvazh = [r for r in rows if r['_z'] is None or r['_z'] < 0]
+    rows = [r for r in rows if r not in nezvazh]
+    zapysy = {}
+    for r in rows:
+        zapysy.setdefault(r['judge'], []).append(r)
+    svoi = {v for v in zapysy if any(judge_match(q, v) for q in suddia.split(';'))}
+    if not svoi:
+        sys.exit(f'Суддю «{suddia}» у вибірці суду не знайдено ({len(rows)} документів). Перевірте ПІБ, суд і період.')
+    log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
+    for v in sorted(svoi, key=lambda v: -len(zapysy[v])):
+        log(f'  {len(zapysy[v]):>6}  {v}')
+    # групи суддів суду: записи ПІБ, що збігаються між собою, — одна група (ініціали й повне ПІБ)
+    hrupy = []
+    for v in sorted(zapysy, key=lambda v: -len(zapysy[v])):
+        g = next((g for g in hrupy if judge_match(g[0], v)), None)
+        (g.append(v) if g else hrupy.append([v]))
+    p = a.porih
+    sv = [r for v in svoi for r in zapysy[v]]
+    inshi = [r for r in rows if r['judge'] not in svoi]
+    st_s, st_i = _stat([r['_z'] for r in sv], p), _stat([r['_z'] for r in inshi], p)
+    st_sud = _stat([r['_z'] for r in rows], p)
+    rejt = []
+    for g in hrupy:
+        xs = [r['_z'] for v in g for r in zapysy[v]]
+        if len(xs) >= a.min_dok or set(g) & svoi:
+            rejt.append({'suddia': g[0], 'zapysy_pib': '; '.join(g), **_stat(xs, p), 'tsei': bool(set(g) & svoi)})
+    rejt.sort(key=lambda x: (-(x.get('mediana') or 0), -(x.get('p90') or 0)))
+    misce = next((i for i, x in enumerate(rejt, 1) if x['tsei']), None)
+    top = sorted(sv, key=lambda r: -r['_z'])[:a.top]
+    # помісячно
+    mis = {}
+    for r in sv:
+        mis.setdefault(r['adjudication_date'][:7], []).append(r['_z'])
+    misi = {}
+    for r in inshi:
+        misi.setdefault(r['adjudication_date'][:7], []).append(r['_z'])
+    pomis = [{'misiats': m, **{f's_{k}': v for k, v in _stat(mis[m], p).items()},
+              **{f'i_{k}': v for k, v in _stat(misi.get(m, []), p).items()}} for m in sorted(mis)]
+    log('')
+    log(f'Затримка надсилання до реєстру, днів (дата надходження − дата ухвалення), поріг {p} дн.:')
+    for naz, st in (('суддя', st_s), ('інші судді суду', st_i), ('суд загалом', st_sud)):
+        if st['dokumentiv']:
+            log(f"  {naz:<16} док. {st['dokumentiv']:>6}  медіана {st['mediana']:>6}  p90 {st['p90']:>6}  "
+                f"макс. {st['max']:>5}  понад {p} дн.: {st['chastka_ponad_porih']} %")
+    if misce:
+        log(f'  місце судді за медіаною серед {len(rejt)} суддів суду (від найбільшої затримки; суддів із ≥{a.min_dok} док.): {misce}')
+    if nezvazh:
+        uvaga(f'{len(nezvazh)} документів без дати або з датою надходження раніше ухвалення — не враховано')
+    uvaga('дата ухвалення в реєстрі — не дата складення повного тексту: для рішень, повний текст яких складено пізніше '
+          '(вироки, рішення зі скороченим проголошенням), затримка завищена; висновок про порушення строку — лише після '
+          'звірки з текстом (дата повного тексту) у топ-документах')
+    tsv = osnova + '.tsv'
+    with open(tsv, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter='\t', lineterminator='\n')
+        w.writerow(['zatrymka_dniv'] + OUT_COLS_Z)
+        for r in sorted(sv, key=lambda r: -r['_z']):
+            w.writerow([r['_z']] + [r.get(c, '') for c in OUT_COLS_Z])
+    xlsx = osnova + '.xlsx'
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'Підсумок'
+        ws.append(['Показник', 'Суддя', 'Інші судді суду', 'Суд загалом'])
+        for k, naz in (('dokumentiv', 'Документів'), ('mediana', 'Медіана, днів'), ('p90', '90-й перцентиль, днів'),
+                       ('max', 'Максимум, днів'), ('chastka_ponad_porih', f'Частка понад {p} дн., %')):
+            ws.append([naz, st_s.get(k), st_i.get(k), st_sud.get(k)])
+        ws.append([])
+        ws.append(['Суддя (записи ПІБ)', '; '.join(sorted(svoi))])
+        ws.append(['Місце за медіаною серед суддів суду', f'{misce} з {len(rejt)}' if misce else '—'])
+        ws.append(['Період ухвалення', f"{min(r['adjudication_date'] for r in sv)} – {max(r['adjudication_date'] for r in sv)}"])
+        ws.append(['Застереження', 'Дата ухвалення ≠ дата повного тексту; звіряти топ-документи з текстом'])
+        ws['A1'].font = ws['B1'].font = ws['C1'].font = ws['D1'].font = Font(bold=True)
+        ws.column_dimensions['A'].width = 38
+        for c in 'BCD':
+            ws.column_dimensions[c].width = 18
+        w2 = wb.create_sheet('Судді суду')
+        w2.append(['Місце', 'Суддя', 'Записи ПІБ', 'Документів', 'Медіана', 'p90', 'Макс.', f'Понад {p} дн., %'])
+        for i, x in enumerate(rejt, 1):
+            w2.append([i, x['suddia'], x['zapysy_pib'], x['dokumentiv'], x.get('mediana'), x.get('p90'), x.get('max'),
+                       x.get('chastka_ponad_porih')])
+            if x['tsei']:
+                for c in w2[w2.max_row]:
+                    c.font = Font(bold=True)
+        w2.column_dimensions['B'].width = 34
+        w2.column_dimensions['C'].width = 50
+        w3 = wb.create_sheet('Помісячно')
+        w3.append(['Місяць ухвалення', 'Суддя: док.', 'Суддя: медіана', 'Суддя: p90', 'Інші: док.', 'Інші: медіана', 'Інші: p90'])
+        for x in pomis:
+            w3.append([x['misiats'], x.get('s_dokumentiv'), x.get('s_mediana'), x.get('s_p90'),
+                       x.get('i_dokumentiv'), x.get('i_mediana'), x.get('i_p90')])
+        w4 = wb.create_sheet('Топ документів')
+        w4.append(['Затримка, днів', 'Справа', 'Ухвалено', 'Надійшло', 'Оприлюднено', 'Форма', 'Вид', 'Суддя', 'Посилання'])
+        for r in top:
+            w4.append([r['_z'], r['cause_num'], _data(r['adjudication_date']), _data(r['receipt_date']),
+                       _data(r.get('date_publ')), r['judgment_form'], r['justice_kind_name'], r['judge'], r['web_url']])
+            w4.cell(w4.max_row, 9).hyperlink = r['web_url']
+        for c in 'CDE':
+            for cell in w4[c][1:]:
+                cell.number_format = 'DD.MM.YYYY'
+        w4.column_dimensions['B'].width = 22
+        w4.column_dimensions['I'].width = 48
+        for wsx in wb.worksheets:
+            wsx.freeze_panes = 'A2'
+        wb.properties.creator = AUTHOR
+        wb.save(xlsx)
+    except ImportError:
+        xlsx = None
+        uvaga('немає openpyxl — Excel не створено (лише TSV)')
+    log(f'→ {tsv} (документи судді за спаданням затримки)' + (f', {xlsx}' if xlsx else ''))
+    write_pidsumok(tsv, 'zatrymka', [], porih=p, suddia=st_s, inshi=st_i, sud=st_sud,
+                   misce=misce, suddiv=len(rejt), zapysy_pib=sorted(svoi), vyklucheno_bez_daty=len(nezvazh),
+                   vybirka_sudu=a.out)
+    return tsv
+
+
+OUT_COLS_Z = ['doc_id', 'cause_num', 'adjudication_date', 'receipt_date', 'date_publ', 'judge', 'court_name',
+              'judgment_form', 'justice_kind_name', 'web_url']
+
+
+# ---------------------------------------------------------------- erdr (4.1)
+# Номер ЄРДР — 17 цифр: орган (1 — НП, 4 — СБУ, 5 — НАБУ, 6 — ДБР, 7 — БЕБ, 2 — прокуратура тощо), рік (2012–2039), 12 цифр.
+# У текстах ЄДРСР номер не знеособлюється (перевірено 12.12.2026). Пробіли всередині номера — рідкість, але трапляються.
+ERDR_RE = re.compile(r'(?<!\d)([1-9])\s?(20[1-3]\d)\s?(\d{4})\s?(\d{4})\s?(\d{4})(?!\d)')
+
+
+OPYSKA_RE = re.compile(r'(?:ЄРДР|розслідувань|провадженн\w*)[^.\d]{0,40}?№\s*(\d{14,19})(?!\d)')
+
+
+def erdr_nomery(tekst):
+    return list(dict.fromkeys(''.join(m.groups()) for m in ERDR_RE.finditer(tekst or '')))
+
+
+def cmd_erdr(a):
+    """Номери ЄРДР у текстах вибірки (texts) і пов'язані провадження: справи, у текстах яких той самий номер.
+    З --nomer — лише документи з цими номерами."""
+    rows = read_tsv(a.inp)
+    shukani = {re.sub(r'\D', '', n) for n in (a.nomer or '').split(',') if n.strip()}
+    za_doc, bez, opysky = {}, 0, []
+    for r in rows:
+        f = os.path.join(a.dir, r['doc_id'] + '.txt')
+        if not os.path.exists(f):
+            bez += 1
+            continue
+        tekst = open(f, encoding='utf-8', errors='replace').read()
+        ns = erdr_nomery(tekst)
+        for o in dict.fromkeys(OPYSKA_RE.findall(tekst)):
+            if len(o) != 17 or o not in ns:
+                opysky.append((r['doc_id'], r['cause_num'], o, len(o), r['web_url']))
+        if shukani:
+            ns = [n for n in ns if n in shukani]
+        if ns:
+            za_doc[r['doc_id']] = ns
+    po_nomeru = {}
+    for r in rows:
+        for n in za_doc.get(r['doc_id'], []):
+            po_nomeru.setdefault(n, []).append(r)
+    with open(a.out, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter='\t', lineterminator='\n')
+        w.writerow(['erdr', 'sprav', 'dokumentiv', 'spravy', 'doc_id', 'cause_num', 'adjudication_date', 'court_name',
+                    'judge', 'judgment_form', 'web_url'])
+        for n, rs in sorted(po_nomeru.items(), key=lambda x: (-len({r['cause_num'] for r in x[1]}), x[0])):
+            spr = sorted({r['cause_num'] for r in rs})
+            for r in sorted(rs, key=lambda r: (r['adjudication_date'], r['doc_id'])):
+                w.writerow([n, len(spr), len(rs), '; '.join(spr), r['doc_id'], r['cause_num'], r['adjudication_date'],
+                            r['court_name'], r['judge'], r['judgment_form'], r['web_url']])
+    povjazani = {n: sorted({r['cause_num'] for r in rs}) for n, rs in po_nomeru.items()}
+    kilka = {n: s for n, s in povjazani.items() if len(s) > 1}
+    log(f'Документів із номером ЄРДР: {len(za_doc)} з {len(rows)}; різних номерів: {len(po_nomeru)}; '
+        f'номерів, спільних для кількох справ: {len(kilka)} → {a.out}')
+    for n, s in sorted(kilka.items(), key=lambda x: -len(x[1]))[:15]:
+        log(f'  {n}: {len(s)} справ — {", ".join(s[:8])}{" …" if len(s) > 8 else ""}')
+    if opysky:
+        fo = re.sub(r'\.tsv$', '', a.out) + '.opysky.tsv'
+        with open(fo, 'w', encoding='utf-8', newline='') as f:
+            w = csv.writer(f, delimiter='\t', lineterminator='\n')
+            w.writerow(['doc_id', 'cause_num', 'nomer_u_teksti', 'tsyfr', 'web_url'])
+            w.writerows(opysky)
+        uvaga(f'{len(opysky)} номерів після «провадження №» не мають формату ЄРДР (17 цифр) — імовірні описки в текстах, '
+              f'до зв\'язків не включено; перелік → {fo}')
+    if bez:
+        uvaga(f'для {bez} документів немає тексту в {a.dir} (не завантажено або вилучено) — не перевірено')
+    uvaga('пов\'язані провадження знайдено лише в межах вибірки (--in); справи інших судів чи періодів — окремою '
+          'вибіркою (meta) і texts')
+    write_pidsumok(a.out, 'erdr', [], dokumentiv=len(rows), z_nomerom=len(za_doc), bez_tekstu=bez,
+                   nomeriv=len(po_nomeru), spilni=kilka, opysky=len(opysky))
+    return a.out
+
+
 # ---------------------------------------------------------------- CLI
 def utf8_streams():
     """3.11: на Windows вивід у файл чи інший процес іде в кодуванні системи (cp1251/cp1252), і символи на кшталт «→»
@@ -1726,11 +1988,21 @@ def main():
         p.add_argument('--instance', help='інстанція суду: 1 касаційна, 2 апеляційна, 3 перша')
         p.add_argument('--cat', help='category_code через кому (ненадійно — краще grep за текстом)')
         p.add_argument('--case', help="номер(и) справи через кому (суфікс -к/-ц/-а ігнорується) або шаблон LIKE '757/%%/26-к'")
+        p.add_argument('--case-file', help='файл з номерами справ: TSV/CSV з колонкою case_number чи cause_num '
+                                           '(напр. вивід protokoly_poshuk.py) або список, по номеру в рядку')
         p.add_argument('--from', dest='date_from', help='дата ухвалення від, РРРР-ММ-ДД')
         p.add_argument('--to', dest='date_to', help='дата ухвалення до, РРРР-ММ-ДД')
         p.add_argument('--include-removed', action='store_true', help='включити документи зі status=0 (вилучені, без тексту)')
 
     m = sp.add_parser('meta'); filters(m); m.add_argument('--out', required=True)
+    zt = sp.add_parser('zatrymka', help='затримка надсилання до реєстру: суддя на тлі суду'); filters(zt)
+    zt.add_argument('--porih', type=int, default=30, help='поріг, днів (частка документів понад нього; типово 30)')
+    zt.add_argument('--top', type=int, default=30, help='скільки документів судді з найбільшою затримкою (типово 30)')
+    zt.add_argument('--min-dok', type=int, default=20, help='суддів з меншою кількістю документів у рейтинг не включати')
+    zt.add_argument('--out', required=True, help='основа назв: <out>.tsv, <out>.xlsx, <out>.sud.tsv')
+    er = sp.add_parser('erdr', help="номери ЄРДР у текстах і пов'язані провадження")
+    er.add_argument('--in', dest='inp', required=True); er.add_argument('--dir', required=True)
+    er.add_argument('--nomer', help='лише ці номери ЄРДР, через кому'); er.add_argument('--out', required=True)
     nv = sp.add_parser('nove', help='документи, оприлюднені за останні N днів (моніторинг)'); common_src(nv)
     nv.add_argument('--dniv', type=int, default=7, help='за скільки днів (типово 7)')
     nv.add_argument('--case'); nv.add_argument('--court'); nv.add_argument('--court-name'); nv.add_argument('--judge')
@@ -1766,7 +2038,7 @@ def main():
     if getattr(a, 'source', None):
         log('УВАГА: --source застарів і ігнорується; джерело задає --dzherelo (або --local).')
     {'check': cmd_check, 'courts': cmd_courts, 'meta': cmd_meta, 'doc': cmd_doc, 'nove': cmd_nove, 'texts': cmd_texts,
-     'grep': cmd_grep, 'report': cmd_report, 'all': cmd_all}[a.cmd](a)
+     'grep': cmd_grep, 'report': cmd_report, 'all': cmd_all, 'zatrymka': cmd_zatrymka, 'erdr': cmd_erdr}[a.cmd](a)
 
 
 if __name__ == '__main__':
