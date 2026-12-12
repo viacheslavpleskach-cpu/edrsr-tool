@@ -24,6 +24,17 @@ cd ~ && python3 -I ~/edrsr_tool/edrsr.py --help
 (`plugins/edrsr-court-decisions/skills/edrsr-court-decisions/scripts/edrsr.py`) і в sdi-tools
 (`edrsr_vybirka.py`; оновлює `bash skil/onovyty-kopii.sh` у sdi-tools).
 
+## Тести
+
+Офлайн-тести (без мережі; архіви-фікстури генеруються в тимчасовій теці, кеш окремий):
+
+```bash
+python3 -m pip install -q --break-system-packages duckdb openpyxl striprtf pypdf
+python3 -m unittest discover -s tests -v
+```
+
+GitHub Actions (`.github/workflows/testy.yml`) запускає їх на кожен push у main — на Linux і Windows — і звіряє копію скрипта в плагіні з кореневим `edrsr.py`.
+
 ## Скіл для Claude
 
 Скіл «edrsr-court-decisions» містить `edrsr.py` у теці `scripts/`: у чатах скрипт запускають з теки скіла, репозиторій не клонують.

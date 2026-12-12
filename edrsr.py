@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 3.10 (06.12.2026): річний архів перед розпакуванням перевіряється — шляхи,
+Автор: В'ячеслав Плескач. Версія 3.11 (12.12.2026): для --case рік можна не задавати — роки беруться від року в номері
+справи до поточного; doc --id іде одразу в рік за межами doc_id (вшиті + обчислені при побудові року); архіви кількох
+років завантажуються паралельно (до 3, побудова — по одному); версія архіву в джерелі перевіряється не частіше ніж раз на
+6 год у межах середовища (--svizhe — перевірити зараз); ключ справи однаковий у SQL і Python для всіх пробільних символів
+Unicode (раніше 211 номерів із нерозривним пробілом не знаходились); вилучені документи (status 0) рахуються й
+називаються; Excel — справжні дати, затримка надсилання, дата оприлюднення, аркуш «Справи», позначка неповного тексту;
+перевірка складу колонок архіву; підсумок <out>.pidsumok.json; працює й на Windows (замок року без fcntl).
+Версія 3.10 (06.12.2026): річний архів перед розпакуванням перевіряється — шляхи,
 символічні посилання, кількість файлів, обсяг (до 40 ГБ), коефіцієнт стиснення, вільне місце (зовнішній аудит).
 Версія 3.9 (01.12.2026): кеш ~/.cache/edrsr безпечний для одночасних запусків (кілька вибірок,
 карток справи чи чатів в одному середовищі): підготовка теки року (завантаження архіву, розпаковування, parquet) іде під
@@ -61,10 +68,15 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
     можна також покласти в теку і передати --local <тека>.
 Залежності (ставляться окремим кроком, див. README): duckdb, striprtf, openpyxl, pypdf; для PDF — LibreOffice (soffice).
 """
-import argparse, contextlib, csv, fcntl, json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.parse, ssl, zipfile, glob
+import argparse, contextlib, csv, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, urllib.parse, ssl, zipfile, glob
 from concurrent.futures import ThreadPoolExecutor
+try:                      # 3.11: Windows (ПК) — замок через msvcrt
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
 
-VERSION = '3.10'
+VERSION = '3.11'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -88,6 +100,33 @@ PORTAL_DOWN = None       # причина, якщо портал уже не в�
 TEXT_HOST = 'https://od.reyestr.court.gov.ua/'
 CACHE = os.environ.get('EDRSR_CACHE', os.path.expanduser('~/.cache/edrsr'))
 DICTS = ('courts.csv', 'judgment_forms.csv', 'justice_kinds.csv', 'cause_categories.csv', 'regions.csv', 'instances.csv')
+# 3.11: колонки documents.csv — обов'язкові й відомі (інша колонка чи відсутність обов'язкової — попередження)
+KOLONKY = ('doc_id', 'court_code', 'judgment_code', 'justice_kind', 'category_code', 'cause_num', 'adjudication_date',
+           'receipt_date', 'judge', 'doc_url', 'status')
+KOLONKY_NEOBOV = ('date_publ',)
+# 3.11: межі doc_id за роками надходження (архіви ДСА / data.gov.ua, 12.12.2026). З 2017 року doc_id іде підряд і роки не
+# перетинаються; у 2006–2009 і 2015–2016 межі перетинаються — тоді перевіряються всі роки-кандидати.
+# Останній відомий рік відкритий угору. Доповнюються межами, обчисленими при побудові року (CACHE/x<рік>/.mezhi.json).
+DOC_MEZHI = {2006: (2, 1472696), 2007: (39579, 6423999), 2008: (1116281, 6423986), 2009: (2379582, 9023033),
+             2010: (7229666, 13291600), 2011: (13291601, 20455766), 2012: (20455767, 28317123),
+             2013: (28317124, 36474264), 2014: (36474265, 42199993), 2015: (42199994, 63503606),
+             2016: (50068883, 63872042), 2017: (63872046, 71349133), 2018: (71349134, 78923346),
+             2019: (78923347, 86739908), 2020: (86739916, 93965494), 2021: (93965495, 102383483),
+             2022: (102383484, 108213179), 2023: (108213180, 116061849), 2024: (116061850, 124175904),
+             2025: (124175905, 133050995), 2026: (133050996, 142295374)}
+PEREVIRKA_H = 6          # 3.11: як часто (год) перевіряти версію архіву в джерелі, якщо рік уже в кеші
+SVIZHE = False           # --svizhe: перевірити джерело зараз
+ZAVANTAZH_PARALEL = 3    # 3.11: скільки архівів завантажувати одночасно
+BUILD_SEM = threading.Semaphore(1)   # побудова parquet — по одному року (пам'ять)
+UVAGA = []               # 3.11: попередження запуску → журнал і <out>.pidsumok.json
+_uv_lock = threading.Lock()
+
+
+def uvaga(msg):
+    with _uv_lock:
+        if msg not in UVAGA:
+            UVAGA.append(msg)
+    log('УВАГА: ' + msg)
 
 
 def sq(v):
@@ -279,21 +318,50 @@ def year_lock(year):
     """3.9: файловий замок на теку року в кеші — одночасні запуски чекають, а не готують теку разом.
     Замок знімає система і після аварійного завершення процесу."""
     os.makedirs(CACHE, exist_ok=True)
-    with open(os.path.join(CACHE, f'x{year}.lock'), 'w') as lf:
-        try:
-            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log(f'[{year}] чекаю: теку року в кеші готує інший процес…')
-            fcntl.flock(lf, fcntl.LOCK_EX)
+    with _thread_lock(year), open(os.path.join(CACHE, f'x{year}.lock'), 'a+') as lf:
+        if fcntl:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log(f'[{year}] чекаю: теку року в кеші готує інший процес…')
+                fcntl.flock(lf, fcntl.LOCK_EX)
+        else:                                   # Windows: замок на перший байт файла
+            lf.seek(0)
+            chekaiu = False
+            while True:
+                try:
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if not chekaiu:
+                        log(f'[{year}] чекаю: теку року в кеші готує інший процес…')
+                        chekaiu = True
+                    time.sleep(2)
         try:
             yield
         finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
+            if fcntl:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+            else:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+_th_locks, _th_guard = {}, threading.Lock()
+
+
+@contextlib.contextmanager
+def _thread_lock(year):
+    """Замок між потоками одного процесу (паралельне завантаження років): flock між потоками не діє."""
+    with _th_guard:
+        lk = _th_locks.setdefault(year, threading.Lock())
+    with lk:
+        yield
 
 
 def cached_stamp(d):
     st = os.path.join(d, '.stamp')
-    return open(st).read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
+    return open(st, encoding='utf-8').read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
 
 
 def perevirka_arkhivu(zf, tmp, zpath):
@@ -332,12 +400,30 @@ def build_year(zpath, d, stamp, year):
         perevirka_arkhivu(zf, tmp, zpath)
         zf.extractall(tmp)
     t = time.time()
-    con = duckdb.connect()
     src = os.path.join(tmp, 'documents.csv')
-    con.execute(f"""COPY (SELECT * FROM read_csv('{src}', delim='\t', header=true, quote='"', all_varchar=true))
-                    TO '{tmp}/documents.parquet' (FORMAT parquet, COMPRESSION zstd)""")
+    with BUILD_SEM:                               # 3.11: паралельно лише завантаження, перетворення — по одному року
+        con = duckdb.connect()
+        con.execute(f"SET memory_limit='{os.environ.get('EDRSR_MEMORY', '3GB')}'")
+        con.execute(f"""COPY (SELECT * FROM read_csv('{src}', delim='\t', header=true, quote='"', all_varchar=true))
+                        TO '{tmp}/documents.parquet' (FORMAT parquet, COMPRESSION zstd)""")
+        P = f"read_parquet('{tmp}/documents.parquet')"
+        cols = [r[0] for r in con.execute(f'DESCRIBE SELECT * FROM {P}').fetchall()]
+        mezhi = con.execute(f'SELECT min(TRY_CAST(doc_id AS BIGINT)), max(TRY_CAST(doc_id AS BIGINT)), count(*) FROM {P}').fetchone()
+        con.close()
     os.remove(src)
-    open(os.path.join(tmp, '.stamp'), 'w').write(stamp)
+    # 3.11: склад колонок — попередження зберігається в теці року і показується в кожному запуску з цим роком
+    brak = [c for c in KOLONKY if c not in cols]
+    novi = [c for c in cols if c not in KOLONKY + KOLONKY_NEOBOV]
+    uv = []
+    if brak:
+        uv.append(f'архів {year}: немає колонок {", ".join(brak)} — формат набору змінився, результати цього року ненадійні')
+    if novi:
+        uv.append(f'архів {year}: нові колонки {", ".join(novi)} (у вибірку не потрапляють) — формат набору змінився')
+    if uv:
+        open(os.path.join(tmp, '.uvaga'), 'w', encoding='utf-8').write('\n'.join(uv))
+    json.dump({'min': mezhi[0], 'max': mezhi[1], 'n': mezhi[2], 'cols': cols}, open(os.path.join(tmp, '.mezhi.json'), 'w'))
+    with open(os.path.join(tmp, '.stamp'), 'w', encoding='utf-8') as f:
+        f.write(stamp)
     old = f'{d}.old.{os.getpid()}'
     if os.path.exists(d):
         os.replace(d, old)      # стару теку відсуваємо, нову ставимо одним перейменуванням
@@ -346,11 +432,62 @@ def build_year(zpath, d, stamp, year):
     log(f'[{year}] підготовлено за {time.time() - t:.0f} с')
 
 
+def year_cols(d):
+    """Колонки documents.parquet року (з .mezhi.json або з самого файла)."""
+    try:
+        return json.load(open(os.path.join(d, '.mezhi.json')))['cols']
+    except Exception:
+        duckdb = need('duckdb')
+        return [r[0] for r in duckdb.connect().execute(f"DESCRIBE SELECT * FROM read_parquet('{d}/documents.parquet')").fetchall()]
+
+
+def year_uvaga(d):
+    p = os.path.join(d, '.uvaga')
+    if os.path.exists(p):
+        for line in open(p, encoding='utf-8').read().splitlines():
+            uvaga(line)
+
+
+def _perevirka_path(d):
+    return os.path.join(d, '.perevireno.json')
+
+
+def zapysaty_perevirku(d, label):
+    try:
+        json.dump({'label': label, 'ts': time.time(), 'dzherelo': SOURCE, 'stamp': cached_stamp(d)},
+                  open(_perevirka_path(d), 'w', encoding='utf-8'), ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def nedavno_pereviryty(d):
+    """3.11: якщо версію року в джерелі перевіряли менш ніж PEREVIRKA_H год тому (і кеш той самий) — опис джерела, інакше None."""
+    if SVIZHE:
+        return None
+    try:
+        p = json.load(open(_perevirka_path(d), encoding='utf-8'))
+    except Exception:
+        return None
+    if p.get('dzherelo') != SOURCE or p.get('stamp') != cached_stamp(d) or time.time() - p['ts'] > PEREVIRKA_H * 3600:
+        return None
+    return f"{p['label']}; версію в джерелі перевірено {kyiv(p['ts'])} (повторна перевірка — --svizhe)"
+
+
 def year_dir(year, local=None):
     """→ (тека року з documents.parquet і довідниками, опис джерела)."""
+    d, label = _year_dir(year, local)
+    year_uvaga(d)
+    return d, label
+
+
+def _year_dir(year, local=None):
     os.makedirs(CACHE, exist_ok=True)
     d = os.path.join(CACHE, f'x{year}')
     cached = cached_stamp(d)
+    if cached and not local:
+        lb = nedavno_pereviryty(d)
+        if lb:
+            return d, lb
     if local:
         zs = glob.glob(os.path.join(local, '**', f'edrsr_data_{year}*.zip'), recursive=True)
         if zs:
@@ -401,10 +538,11 @@ def year_dir(year, local=None):
             log(f'[{year}] архів data.gov.ua новіший за архів сайту ДСА ({kyiv(por_c["ts"])} проти {kyiv(dsa_c["ts"])}) — беру з порталу')
             cands = [por_c, dsa_c]
     elif cands and cands[0]['dz'] == 'portal' and SOURCE == 'auto':
-        log(f'[{year}] сайт ДСА недоступний ({errs[-1] if errs else "?"}) — беру архів із data.gov.ua (може бути застарілим)')
+        uvaga(f'[{year}] сайт ДСА недоступний ({errs[-1] if errs else "?"}) — беру архів із data.gov.ua (може бути застарілим)')
     for c in cands:
         try:
             if cached == c['stamp']:
+                zapysaty_perevirku(d, c['label'])
                 return d, c['label']
             with year_lock(year):
                 if cached_stamp(d) != c['stamp']:    # поки чекали замка, архів міг завантажити інший процес
@@ -414,6 +552,7 @@ def year_dir(year, local=None):
                     finally:
                         if os.path.exists(z):
                             os.remove(z)
+            zapysaty_perevirku(d, c['label'])
             return d, c['label']
         except Exception as e:
             errs.append(f'{"сайт ДСА" if c["dz"] == "dsa" else "data.gov.ua"} (завантаження): {str(e)[:100]}')
@@ -421,7 +560,7 @@ def year_dir(year, local=None):
         sys.exit('; '.join(errs))
     why = '; '.join(errs) or 'джерело вимкнено параметром --dzherelo'
     if cached:
-        log(f'[{year}] УВАГА: джерела недоступні ({why}) — використано локальний кеш ({cached[:40]})')
+        uvaga(f'[{year}] джерела недоступні ({why}) — використано локальний кеш ({cached[:40]})')
         return d, f'локальний кеш ({cached[:40]}); data.gov.ua і сайт ДСА недоступні під час запуску'
     sys.exit(f'[{year}] Джерела недоступні ({why}) і кешу немає. Запустіть «check»; варіанти — у його виводі '
                  f'(зокрема --local з архівом edrsr_data_{year}.zip).')
@@ -478,12 +617,39 @@ def judge_match(query, value):
 # ---------------------------------------------------------------- справи
 # Ключ справи: без пробілів і регістру, без кінцевого ЛІТЕРНОГО суфікса («757/28368/24-к» → «757/28368/24»).
 # Цифровий хвіст — частина номера («10/б-711», «2-98-09»); до 3.2 він відкидався, і до вибірки потрапляли чужі справи.
+# 3.11: прибираються ВСІ пробільні символи (зокрема нерозривний пробіл U+00A0, вузькі пробіли, BOM) — однаково в SQL
+# і Python. До 3.11 SQL прибирав лише звичайний пробіл, і номери з NBSP (211 на 18,5 млн, 2021–2026) не знаходились.
+# Набір символів однаковий: Python — str.isspace() + U+200B, U+2060, U+FEFF; SQL (RE2) — той самий набір класами.
+PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
+_PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
+PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
+
+
 def case_key_sql(col):
-    return f"regexp_replace(lower(replace(coalesce({col},''),' ','')), '-[^/0-9-]{{1,4}}$', '')"
+    return (f"regexp_replace(lower(regexp_replace(coalesce({col},''), '{PROBILY_SQL}', '', 'g')), "
+            f"'-[^/0-9-]{{1,4}}$', '')")
 
 
 def case_key(s):
-    return re.sub(r'-[^/0-9-]{1,4}$', '', re.sub(r'\s+', '', s or '').lower())
+    return re.sub(r'-[^/0-9-]{1,4}$', '', _PROBILY_RE.sub('', s or '').lower())
+
+
+def years_from_case(cases):
+    """3.11: роки надходження для --case без --years — від найранішого року в номерах справ до поточного.
+    Рік — дві цифри після останньої «/» («757/28368/24-к» → 2024). Номер без року → None."""
+    ys = []
+    for c in cases:
+        m = re.search(r'/(\d{2})(?:\s*-\s*[^/0-9]{1,4})?\s*$', c.strip())
+        if not m:
+            return None
+        y = 2000 + int(m.group(1))
+        if y > this_year():
+            y -= 100
+        ys.append(y)
+    if not ys:
+        return None
+    y0 = max(min(ys), 2006)               # річні архіви ЄДРСР — з 2006 року
+    return list(range(y0, this_year() + 1)) if y0 <= this_year() else None
 
 
 # ---------------------------------------------------------------- courts
@@ -694,7 +860,11 @@ def resolve_court_names(con, names, soft=False):
 SELECT_OUT = """d.doc_id, d.cause_num, substr(d.adjudication_date,1,10) AS adjudication_date, substr(d.receipt_date,1,10) AS receipt_date,
        d.judge, d.court_code, c.name AS court_name, d.judgment_code, f.name AS judgment_form,
        d.justice_kind, k.name AS justice_kind_name, d.category_code, ct.name AS category_name,
-       d.status, d.doc_url, 'https://reyestr.court.gov.ua/Review/' || d.doc_id AS web_url, d.archive_year"""
+       d.status, d.doc_url, 'https://reyestr.court.gov.ua/Review/' || d.doc_id AS web_url, d.archive_year,
+       substr(d.date_publ,1,10) AS date_publ"""
+OUT_COLS = ('doc_id', 'cause_num', 'adjudication_date', 'receipt_date', 'judge', 'court_code', 'court_name', 'judgment_code',
+            'judgment_form', 'justice_kind', 'justice_kind_name', 'category_code', 'category_name', 'status', 'doc_url',
+            'web_url', 'archive_year', 'date_publ')
 JOINS = """LEFT JOIN courts c ON c.court_code = d.court_code LEFT JOIN forms f ON f.judgment_code = d.judgment_code
            LEFT JOIN kinds k ON k.justice_kind = d.justice_kind LEFT JOIN cats ct ON ct.category_code = d.category_code"""
 
@@ -706,22 +876,74 @@ def write_tsv(path, cols, rows):
         w.writerows(rows)
 
 
-def write_sources(out, used):
-    from zoneinfo import ZoneInfo
+def kyiv_now():
     import datetime as dt
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo('Europe/Kyiv'))
+    except Exception:                      # Windows без пакета tzdata — місцевий час комп'ютера
+        return dt.datetime.now()
+
+
+def write_sources(out, used):
     with open(out + '.dzherela.txt', 'w', encoding='utf-8') as f:
-        f.write(f'Вибірка {dt.datetime.now(ZoneInfo("Europe/Kyiv")):%d.%m.%Y %H:%M} (Київ), edrsr.py {VERSION}; джерела за роками надходження:\n')
+        f.write(f'Вибірка {kyiv_now():%d.%m.%Y %H:%M} (Київ), edrsr.py {VERSION}; джерела за роками надходження:\n')
         for y, s in used:
             f.write(f'{y}\t{s}\n')
     for y, s in used:
         log(f'  {y}: {s}')
 
 
+def write_pidsumok(out, komanda, used, **dani):
+    """3.11: короткий машиночитаний підсумок запуску — для звіту без читання всього журналу."""
+    p = {'versiia': VERSION, 'komanda': komanda, 'chas': kyiv_now().strftime('%d.%m.%Y %H:%M'),
+         'dzherela': {str(y): s for y, s in used}, **dani, 'poperedzhennia': list(UVAGA)}
+    path = out + '.pidsumok.json'
+    json.dump(p, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    return path
+
+
+def onovyty_pidsumok(path, **dani):
+    try:
+        p = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return
+    p.update(dani)
+    for u in UVAGA:
+        if u not in p.setdefault('poperedzhennia', []):
+            p['poperedzhennia'].append(u)
+    json.dump(p, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+
+
+def prefetch(years, local):
+    """3.11: підготувати теки кількох років паралельно (завантаження — до ZAVANTAZH_PARALEL одночасно)."""
+    years = list(dict.fromkeys(years))
+    if len(years) < 2:
+        return
+    with ThreadPoolExecutor(min(ZAVANTAZH_PARALEL, len(years))) as ex:
+        list(ex.map(lambda y: year_dir(y, local), years))
+
+
+def zminni_roku(d):
+    """Колонки, яких немає в архіві року, — як NULL (щоб UNION і SELECT_OUT працювали для старих архівів)."""
+    cols = year_cols(d)
+    return ''.join(f', NULL AS {c}' for c in KOLONKY_NEOBOV if c not in cols)
+
+
 def cmd_meta(a):
     duckdb = need('duckdb')
-    years = parse_years(a.years)
+    if a.years:
+        years = parse_years(a.years)
+    else:
+        cs = [c for c in (a.case or '').split(',') if c.strip()]
+        years = years_from_case(cs) if cs else None
+        if not years:
+            sys.exit('Задайте --years (роки НАДХОДЖЕННЯ до реєстру, напр. 2023-2026). Без --years можна лише з --case, '
+                     'якщо номер справи містить рік («…/24», «…/24-к»).')
+        log(f'Роки надходження за номером справи: {years[0]}–{years[-1]} (інший проміжок — --years)')
     a.date_from = iso_date(a.date_from, '--from') if a.date_from else None
     a.date_to = iso_date(a.date_to, '--to') if a.date_to else None
+    prefetch(years, a.local)
     con = duckdb.connect()
     parts, used = [], []
     court_codes = [c.strip().zfill(4) for c in a.court.split(',') if c.strip()] if a.court else []
@@ -755,7 +977,6 @@ def cmd_meta(a):
         if a.instance:
             w.append(f"court_code IN (SELECT court_code FROM {rd(d, 'courts.csv')} WHERE instance_code IN ("
                      + ','.join(sq(i.strip()) for i in a.instance.split(',')) + '))')
-        if not a.include_removed: w.append("status <> '0'")
         if a.judge_like: w.append(f"judge ILIKE {sq('%' + a.judge_like + '%')}")
         if a.judge:
             base = ' AND '.join(w) or 'true'
@@ -765,15 +986,27 @@ def cmd_meta(a):
                 w.append('false')
             else:
                 w.append('judge IN (' + ','.join("'" + v.replace("'", "''") + "'" for v in hit) + ')')
-        parts.append(f"SELECT *, '{y}' AS archive_year FROM {P}" + (' WHERE ' + ' AND '.join(w) if w else ''))
+        # 3.11: вилучені (status 0) не фільтруються в SQL — їх рахуємо й називаємо, у результат — лише з --include-removed
+        parts.append(f"SELECT *{zminni_roku(d)}, '{y}' AS archive_year FROM {P}" + (' WHERE ' + ' AND '.join(w) if w else ''))
     q = f"""WITH d AS ({' UNION ALL BY NAME '.join(parts)}) SELECT {SELECT_OUT} FROM d {JOINS}
             QUALIFY row_number() OVER (PARTITION BY d.doc_id ORDER BY d.archive_year DESC) = 1
             ORDER BY adjudication_date, d.doc_id"""
     t = time.time()
     rows = con.execute(q).fetchall()
     cols = [c[0] for c in con.description]
+    si = cols.index('status')
+    vyl = [r for r in rows if r[si] == '0']
+    if not a.include_removed:
+        rows = [r for r in rows if r[si] != '0']
     write_tsv(a.out, cols, rows)
     log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
+    if vyl:
+        if a.include_removed:
+            log(f'  з них вилучено з доступу (status 0, тексту немає): {len(vyl)}')
+        else:
+            uvaga(f'ще {len(vyl)} документів за цими умовами вилучено з доступу (status 0) — у результат не включено; '
+                  f'перелік — з --include-removed')
+    namesakes = []
     if a.judge:
         cnt = {}
         for r in rows:
@@ -782,32 +1015,74 @@ def cmd_meta(a):
         for v, n in sorted(cnt.items(), key=lambda x: -x[1]):
             log(f'  {n:>6}  {v}')
         if len({tuple(sorted(jparse(v)[1])) for v in cnt if jparse(v)[1]}) > 1:
-            log('  УВАГА: кілька різних повних ПІБ — можливі тезки; звузьте --court/--court-name або вкажіть повне ПІБ.')
+            uvaga('кілька різних повних ПІБ судді — можливі тезки; звузьте --court/--court-name або вкажіть повне ПІБ')
         by = {}
         for r in rows:
             by.setdefault(r[4], {}).setdefault(r[6] or r[5], 0)
             by[r[4]][r[6] or r[5]] += 1
         for v, cs in by.items():
             if len(cs) > 1:                       # у даних переважно ініціали: тезок видно лише за судом
-                log(f'  УВАГА: запис «{v}» є в {len(cs)} судах — це можуть бути різні судді (або відрядження): '
-                    + '; '.join(f'{c} — {n}' for c, n in sorted(cs.items(), key=lambda x: -x[1])[:6])
-                    + '. Звузьте --court / --court-name.')
+                uvaga(f'запис «{v}» є в {len(cs)} судах — це можуть бути різні судді (або відрядження): '
+                      + '; '.join(f'{c} — {n}' for c, n in sorted(cs.items(), key=lambda x: -x[1])[:6])
+                      + '. Звузьте --court / --court-name')
+        namesakes = [{'zapys': v, 'dokumentiv': n} for v, n in sorted(cnt.items(), key=lambda x: -x[1])]
     write_sources(a.out, used)
+    write_pidsumok(a.out, 'meta', used, dokumentiv=len(rows), vylucheno_status0=len(vyl),
+                   vylucheno_vkliucheno=bool(a.include_removed), roky=[years[0], years[-1]],
+                   suddia_zapysy=namesakes)
     return a.out
 
 
 # ---------------------------------------------------------------- doc
+def doc_mezhi():
+    """3.11: межі doc_id за роками: вшиті + обчислені при побудові років у кеші (CACHE/x<рік>/.mezhi.json)."""
+    m = dict(DOC_MEZHI)
+    for p in glob.glob(os.path.join(CACHE, 'x*', '.mezhi.json')):
+        try:
+            y = int(os.path.basename(os.path.dirname(p))[1:])
+            j = json.load(open(p))
+            if j.get('min') and j.get('max'):
+                m[y] = (int(j['min']), int(j['max']))
+        except Exception:
+            pass
+    return m
+
+
+def years_of_doc(i, m=None):
+    """Роки надходження, у межі doc_id яких потрапляє i (у давніх роках межі перетинаються — тоді кілька), новіші першими;
+    [] — рік невідомий (немає меж)."""
+    m = m or doc_mezhi()
+    i = int(i)
+    ys = [y for y, (lo, hi) in m.items() if lo <= i <= hi]
+    last = max(m)
+    if not ys and i > m[last][1]:            # новіший за всі відомі межі: останній відомий рік і пізніші
+        ys = list(range(last, max(last, this_year()) + 1))
+    return sorted(ys, reverse=True)
+
+
 def cmd_doc(a):
     duckdb = need('duckdb')
     ids = sorted({m for x in a.id.split(',') for m in re.findall(r'\d{5,}', x)}, key=int)
     if not ids:
         sys.exit('Не знайдено doc_id (очікується число або посилання …/Review/<id>)')
-    years = parse_years(a.years) if a.years else list(range(this_year(), 2005, -1))
-    years = sorted(years, reverse=True)
-    if not a.years:
-        log('Без --years архіви перебираються від поточного року назад (кожен — сотні МБ); якщо рік надходження відомий, задайте --years.')
+    vidomi = []
+    if a.years:
+        years = sorted(parse_years(a.years), reverse=True)
+    else:
+        m = doc_mezhi()
+        za_mezhamy = {i: years_of_doc(i, m) for i in ids}
+        vidomi = sorted({y for ys in za_mezhamy.values() for y in ys}, reverse=True)
+        nevidomi = [i for i, ys in za_mezhamy.items() if not ys]
+        if vidomi:
+            log('Рік надходження за межами doc_id: ' + ', '.join(f'{i} → {"/".join(map(str, ys))}' for i, ys in za_mezhamy.items() if ys))
+        years = vidomi
+        if nevidomi:                         # межі року невідомі (давні роки) — перебір, як до 3.11
+            log(f'Для {", ".join(nevidomi)} межі року невідомі — перебираю архіви від найновішого невідомого року назад.')
+            years += [y for y in range(this_year(), 2005, -1) if y not in m and y not in years]
+    prefetch(years[:ZAVANTAZH_PARALEL] if not a.years else years, a.local)
     con = duckdb.connect()
     found, used, left = [], [], set(ids)
+    cols = None
     for y in years:
         if not left:
             break
@@ -816,19 +1091,26 @@ def cmd_doc(a):
         load_dicts(con, d)
         P = f"read_parquet('{d}/documents.parquet')"
         lst = ','.join(sq(i) for i in left)
-        rows = con.execute(f"SELECT {SELECT_OUT} FROM (SELECT *, '{y}' AS archive_year FROM {P} WHERE doc_id IN ({lst})) d {JOINS}").fetchall()
+        rows = con.execute(f"SELECT {SELECT_OUT} FROM (SELECT *{zminni_roku(d)}, '{y}' AS archive_year FROM {P} "
+                           f"WHERE doc_id IN ({lst})) d {JOINS}").fetchall()
         cols = [c[0] for c in con.description]
         found += rows
         left -= {r[0] for r in rows}
         if rows:
             log(f'[{y}] знайдено {len(rows)}')
         mn = con.execute(f'SELECT min(CAST(doc_id AS BIGINT)) FROM {P}').fetchone()[0]
-        if left and mn and all(int(i) > mn * 1.5 for i in left) and not a.years:
+        if left and mn and all(int(i) > mn * 1.5 for i in left) and not a.years and not vidomi:
             log(f'  doc_id більші за діапазон {y} року — пошук у попередніх роках малоймовірний, зупиняюся')
             break
+    if cols is None:
+        cols = list(OUT_COLS)
     write_tsv(a.out, cols, found)
     log(f'Знайдено {len(found)} з {len(ids)} → {a.out}' + (f'; не знайдено: {", ".join(sorted(left))}' if left else ''))
+    vyl = [r for r in found if r[cols.index('status')] == '0']
+    if vyl:
+        uvaga(f'{len(vyl)} із знайдених документів вилучено з доступу (status 0) — тексту немає')
     write_sources(a.out, used)
+    write_pidsumok(a.out, 'doc', used, dokumentiv=len(found), ne_znaideno=sorted(left), vylucheno_status0=len(vyl))
 
 
 # ---------------------------------------------------------------- texts
@@ -859,8 +1141,11 @@ def cmd_texts(a):
                 if a.keep_rtf:
                     open(os.path.join(a.dir, r['doc_id'] + '.rtf'), 'wb').write(data)
                 raw = data.decode('cp1251', 'replace')
-                txt = sr.rtf_to_text(raw, errors='ignore') if raw.lstrip().startswith('{\\rtf') else re.sub(r'<[^>]+>', ' ', raw)
+                is_rtf = raw.lstrip().startswith('{\\rtf')
+                txt = sr.rtf_to_text(raw, errors='ignore') if is_rtf else re.sub(r'<[^>]+>', ' ', raw)
                 open(os.path.join(a.dir, r['doc_id'] + '.txt'), 'w', encoding='utf-8').write(txt)
+                if not is_rtf:                       # 3.11: старі тексти (2019 р.) — часто обрізаний HTML без змісту
+                    open(os.path.join(a.dir, r['doc_id'] + '.html.flag'), 'w').close()
                 return None
             except Exception as e:
                 err = str(e)[:80]
@@ -886,6 +1171,31 @@ def cmd_texts(a):
         log(f'  перелік помилок → {a.dir}/_fails.tsv')
         if len(fails) == n and n:
             log('  Усі завантаження невдалі: можливо, od.reyestr.court.gov.ua заблоковано — запустіть «check».')
+    nep = nepovni_teksty(a.dir, [r['doc_id'] for r in rows])
+    write_tsv(os.path.join(a.dir, '_nepovni.tsv'), ['doc_id', 'prychyna'], sorted(nep.items()))
+    if nep:
+        uvaga(f'{len(nep)} текстів можуть бути неповними (порожні, дуже короткі чи HTML замість RTF) — перелік у '
+              f'{a.dir}/_nepovni.tsv, позначка в Excel; такий текст вважати недоступним, доки не перевірено')
+    onovyty_pidsumok(a.inp + '.pidsumok.json', teksty={'z_posylanniam': len(rows), 'zavantazheno_zaraz': n - len(fails),
+                     'pomylky': len(fails), 'mozhlyvo_nepovni': len(nep), 'teka': a.dir})
+
+
+MIN_ZNAKIV = 300   # 3.11: текст коротший — «майже порожній»
+
+
+def nepovni_teksty(dirpath, ids):
+    """3.11: {doc_id: причина} для текстів, які варто вважати неповними."""
+    res = {}
+    for i in ids:
+        p = os.path.join(dirpath, i + '.txt')
+        if not os.path.exists(p):
+            continue
+        n = len(re.sub(r'\s+', ' ', open(p, encoding='utf-8', errors='replace').read()).strip())
+        if os.path.exists(os.path.join(dirpath, i + '.html.flag')):
+            res[i] = f'HTML замість RTF ({n} знаків) — перевірити повноту'
+        elif n < MIN_ZNAKIV:
+            res[i] = f'майже порожній текст ({n} знаків)'
+    return res
 
 
 # ---------------------------------------------------------------- grep
@@ -922,44 +1232,100 @@ def cmd_grep(a):
 
 
 # ---------------------------------------------------------------- report
-def xlsx_report(rows, path, sources=None):
+def _data(v):
+    import datetime as dt
+    try:
+        return dt.date.fromisoformat((v or '')[:10])
+    except ValueError:
+        return None
+
+
+def xlsx_report(rows, path, sources=None, dirpath=None):
     need('openpyxl')
     from openpyxl import Workbook
     from openpyxl.styles import Font, Alignment, PatternFill
     from openpyxl.utils import get_column_letter
+    # 3.11: дати — справжні дати Excel; затримка надсилання до реєстру; дата оприлюднення; позначка неповного тексту
     cols = [('№', None, 6), ('Дата ухвалення', 'adjudication_date', 12), ('Дата надходження', 'receipt_date', 12),
-            ('Суд', 'court_name', 32), ('Суддя', 'judge', 24), ('Форма', 'judgment_form', 14),
+            ('Затримка надсилання, днів', '_zatrymka', 11), ('Дата оприлюднення', 'date_publ', 12),
+            ('Суд', 'court_name', 32), ('Суддя-доповідач', 'judge', 24), ('Форма', 'judgment_form', 14),
             ('Вид судочинства', 'justice_kind_name', 16), ('Категорія', 'category_name', 40), ('Номер справи', 'cause_num', 18),
             ('Посилання', 'web_url', 14), ('Статус', 'status', 8), ('doc_id', 'doc_id', 11)]
+    nep = nepovni_teksty(dirpath, [r['doc_id'] for r in rows]) if dirpath and os.path.isdir(dirpath) else {}
+    if dirpath and os.path.isdir(dirpath):
+        cols.append(('Текст', '_tekst', 28))
     if rows and 'hits' in rows[0]:
         cols += [('Збігів', 'hits', 8), ('Фрагмент', 'snippet', 60)]
+    DATY = {'adjudication_date', 'receipt_date', 'date_publ'}
     wb = Workbook()
     ws = wb.active
     ws.title = 'Реєстр'
     ws.append([c[0] for c in cols])
+    keys = [c[1] for c in cols]
     for i, r in enumerate(rows, 1):
-        ws.append([i] + [r.get(k, '') if k != 'web_url' else 'відкрити' for _, k, _ in cols[1:]])
-        cell = ws.cell(row=i + 1, column=[c[1] for c in cols].index('web_url') + 1)
+        d1, d2 = _data(r.get('adjudication_date')), _data(r.get('receipt_date'))
+        extra = {'_zatrymka': (d2 - d1).days if d1 and d2 else None}
+        if dirpath:
+            ok = os.path.exists(os.path.join(dirpath, r['doc_id'] + '.txt'))
+            extra['_tekst'] = nep.get(r['doc_id']) or ('є' if ok else 'немає (не завантажено або вилучено)')
+        vals = []
+        for k in keys[1:]:
+            v = extra[k] if k in extra else r.get(k, '')
+            if k in DATY:
+                v = _data(v) or v
+            elif k == 'web_url':
+                v = 'відкрити'
+            vals.append(v)
+        ws.append([i] + vals)
+        cell = ws.cell(row=i + 1, column=keys.index('web_url') + 1)
         cell.hyperlink = r.get('web_url', '')
         cell.font = Font(color='0563C1', underline='single')
+        for k in DATY:
+            if k in keys:
+                ws.cell(row=i + 1, column=keys.index(k) + 1).number_format = 'DD.MM.YYYY'
     for j, (_, _, wdt) in enumerate(cols, 1):
         ws.column_dimensions[get_column_letter(j)].width = wdt
-    for c in ws[1]:
-        c.font = Font(bold=True)
-        c.fill = PatternFill('solid', fgColor='DDEBF7')
-        c.alignment = Alignment(wrap_text=True, vertical='center')
-    ws.freeze_panes = 'A2'
-    ws.auto_filter.ref = ws.dimensions
+    def shapka(sheet):
+        for c in sheet[1]:
+            c.font = Font(bold=True)
+            c.fill = PatternFill('solid', fgColor='DDEBF7')
+            c.alignment = Alignment(wrap_text=True, vertical='center')
+        sheet.freeze_panes = 'A2'
+        sheet.auto_filter.ref = sheet.dimensions
+    shapka(ws)
+    # 3.11: аркуш «Справи» — ланцюжок інстанцій за номером справи
+    sp = {}
+    for r in rows:
+        sp.setdefault(case_key(r.get('cause_num', '')), []).append(r)
+    s2 = wb.create_sheet('Справи')
+    s2.append(['Номер справи', 'Документів', 'Перша дата ухвалення', 'Остання дата ухвалення', 'Суди (за першою появою)',
+               'Судді-доповідачі', 'Найбільша затримка надсилання, днів'])
+    for k, rs in sorted(sp.items(), key=lambda x: min((r.get('adjudication_date') or '') for r in x[1])):
+        ds = sorted(r.get('adjudication_date') or '' for r in rs)
+        sudy = list(dict.fromkeys(r.get('court_name') or r.get('court_code', '') for r in sorted(rs, key=lambda r: r.get('adjudication_date') or '')))
+        suddi = list(dict.fromkeys(r.get('judge', '') for r in sorted(rs, key=lambda r: r.get('adjudication_date') or '')))
+        zt = [(_data(r.get('receipt_date')) - _data(r.get('adjudication_date'))).days for r in rs
+              if _data(r.get('receipt_date')) and _data(r.get('adjudication_date'))]
+        s2.append([rs[0].get('cause_num', k), len(rs), _data(ds[0]), _data(ds[-1]), ' → '.join(sudy), '; '.join(suddi),
+                   max(zt) if zt else None])
+        for c in (3, 4):
+            s2.cell(row=s2.max_row, column=c).number_format = 'DD.MM.YYYY'
+    for j, wdt in enumerate((20, 11, 12, 12, 60, 40, 12), 1):
+        s2.column_dimensions[get_column_letter(j)].width = wdt
+    shapka(s2)
     if sources:
         s = wb.create_sheet('Джерела')
         for line in sources:
             s.append(line.rstrip('\n').split('\t'))
+        s.append([])
+        s.append(['Примітка', 'Суддя — суддя-доповідач за метаданими реєстру; у текстах рішень ПІБ суддів знеособлено. '
+                  'Затримка надсилання — різниця між датою надходження до реєстру і датою ухвалення.'])
         s.column_dimensions['A'].width = 12
         s.column_dimensions['B'].width = 80
     wb.properties.creator = AUTHOR
     wb.properties.title = 'Реєстр судових рішень (ЄДРСР)'
     wb.save(path)
-    log(f'Excel: {len(rows)} рядків → {path}')
+    log(f'Excel: {len(rows)} рядків, {len(sp)} справ → {path}')
 
 
 def pdf_report(rows, dirpath, path):
@@ -1009,7 +1375,7 @@ def cmd_report(a):
     src = a.inp + '.dzherela.txt'
     sources = open(src, encoding='utf-8').readlines() if os.path.exists(src) else None
     if a.xlsx:
-        xlsx_report(rows, a.xlsx, sources)
+        xlsx_report(rows, a.xlsx, sources, a.dir)
     if a.pdf:
         if len(rows) > 2000 and not a.force:
             log(f'PDF на {len(rows)} документів буде дуже великим; додайте --force або звузьте вибірку (напр. через grep).')
@@ -1032,7 +1398,19 @@ def cmd_all(a):
 
 
 # ---------------------------------------------------------------- CLI
+def utf8_streams():
+    """3.11: на Windows вивід у файл чи інший процес іде в кодуванні системи (cp1251/cp1252), і символи на кшталт «→»
+    обривали б скрипт. Не термінал — UTF-8; термінал — кодування лишається, незображувані символи замінюються."""
+    for st in (sys.stdout, sys.stderr):
+        try:
+            if (st.encoding or '').lower().replace('-', '') != 'utf8':
+                st.reconfigure(**({'errors': 'replace'} if st.isatty() else {'encoding': 'utf-8'}))
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main():
+    utf8_streams()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest='cmd', required=True)
     sp.add_parser('check')
@@ -1043,6 +1421,8 @@ def main():
                        help='джерело архівів: auto — свіжіший із двох (сайт ДСА; data.gov.ua — якщо новіший на 12+ год або ДСА недоступний; типово); portal; dsa')
         p.add_argument('--cache', help='тека кешу архівів (типово ~/.cache/edrsr)')
         p.add_argument('--source', help=argparse.SUPPRESS)  # сумісність із edrsr_vybirka.py 2.x; ігнорується
+        p.add_argument('--svizhe', action='store_true',
+                       help=f'перевірити версію архівів у джерелі зараз (типово — не частіше ніж раз на {PEREVIRKA_H} год)')
 
     c = sp.add_parser('courts'); common_src(c)
     c.add_argument('--name', help='частини назви суду (усі мають входити)')
@@ -1052,7 +1432,7 @@ def main():
 
     def filters(p):
         common_src(p)
-        p.add_argument('--years', required=True, help='роки НАДХОДЖЕННЯ: 2023-2026 або 2025')
+        p.add_argument('--years', help='роки НАДХОДЖЕННЯ: 2023-2026 або 2025 (з --case можна не задавати — від року в номері справи)')
         p.add_argument('--court', help='код(и) суду ЄДРСР через кому, напр. 2606')
         p.add_argument('--court-name', help="назва суду або її частини (кілька судів — через ';')")
         p.add_argument('--judge', help="ПІБ у будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович»; кілька — через ';'")
@@ -1091,8 +1471,9 @@ def main():
     global CACHE
     if getattr(a, 'cache', None):
         CACHE = os.path.abspath(a.cache)
-    global SOURCE
+    global SOURCE, SVIZHE
     SOURCE = getattr(a, 'dzherelo', None) or 'auto'
+    SVIZHE = bool(getattr(a, 'svizhe', False))
     if getattr(a, 'source', None):
         log('УВАГА: --source застарів і ігнорується; джерело задає --dzherelo (або --local).')
     {'check': cmd_check, 'courts': cmd_courts, 'meta': cmd_meta, 'doc': cmd_doc, 'texts': cmd_texts,

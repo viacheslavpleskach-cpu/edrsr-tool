@@ -1,0 +1,218 @@
+"""Офлайн-тести edrsr.py (без мережі): ключ справи, роки за номером, межі doc_id, meta/doc з --local, Excel, замок року.
+
+Автор: В'ячеслав Плескач. Запуск: python3 -m unittest discover -s tests -v (потрібні duckdb, openpyxl).
+Архіви-фікстури генеруються в тимчасовій теці; кеш — окремий (EDRSR_CACHE), справжній ~/.cache/edrsr не зачіпається.
+"""
+import csv, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, 'edrsr.py')
+spec = importlib.util.spec_from_file_location('edrsr', SCRIPT)
+E = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(E)
+
+COLS = ['doc_id', 'court_code', 'judgment_code', 'justice_kind', 'category_code', 'cause_num', 'adjudication_date',
+        'receipt_date', 'judge', 'doc_url', 'status', 'date_publ']
+DOCS = {
+    2024: [
+        ['120000001', '2606', '5', '2', '100', '757/28368/24-к', '2024-07-05 00:00:00+03', '2024-07-10 00:00:00+03',
+         'Головко Ю. Г.', 'https://od.reyestr.court.gov.ua/files/1.rtf', '1', '2024-07-11 00:00:00+03'],
+        ['120000002', '2606', '5', '2', '100', '757/28368/24-к', '2024-07-12 00:00:00+03', '2024-08-29 00:00:00+03',
+         'Гридасова А. М.', 'https://od.reyestr.court.gov.ua/files/2.rtf', '0', '2024-08-30 00:00:00+03'],
+        ['120000003', '2606', '5', '2', '100', '280/8549/24 ', '2024-07-12 00:00:00+03', '2024-07-13 00:00:00+03',
+         'Вовк С. В.', 'https://od.reyestr.court.gov.ua/files/3.rtf', '1', '2024-07-14 00:00:00+03'],
+        ['120000004', '4824', '5', '2', '100', '757/28368/24', '2024-11-26 00:00:00+03', '2024-11-29 00:00:00+03',
+         'Дрига Андрій Миколайович', 'https://od.reyestr.court.gov.ua/files/4.rtf', '1', '2024-11-30 00:00:00+03'],
+    ],
+    2025: [
+        ['125000001', '2606', '5', '2', '100', '757/28368/24-к', '2025-05-29 00:00:00+03', '2026-02-06 00:00:00+03',
+         'Гридасова А. М.', 'https://od.reyestr.court.gov.ua/files/5.rtf', '1', '2026-02-07 00:00:00+03'],
+        ['125000002', '2606', '5', '2', '100', '10/б-711', '2025-01-10 00:00:00+03', '2025-01-11 00:00:00+03',
+         'Вовк Сергій Володимирович', 'https://od.reyestr.court.gov.ua/files/6.rtf', '1', '2025-01-12 00:00:00+03'],
+    ],
+}
+DICTS = {
+    'courts.csv': [['court_code', 'name', 'instance_code', 'region_code'],
+                   ['2606', 'Печерський районний суд міста Києва', '3', '26'], ['4824', 'Київський апеляційний суд', '2', '26']],
+    'judgment_forms.csv': [['judgment_code', 'name'], ['5', 'Ухвала']],
+    'justice_kinds.csv': [['justice_kind', 'name'], ['2', 'Кримінальне']],
+    'cause_categories.csv': [['category_code', 'name'], ['100', 'Інше']],
+    'regions.csv': [['region_code', 'name'], ['26', 'м. Київ']],
+    'instances.csv': [['instance_code', 'name'], ['1', 'Касаційна'], ['2', 'Апеляційна'], ['3', 'Перша']],
+}
+
+
+def tsv(rows):
+    b = io.StringIO()
+    csv.writer(b, delimiter='\t', lineterminator='\n').writerows(rows)
+    return b.getvalue()
+
+
+def make_zip(path, year, cols=COLS, rows=None):
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('documents.csv', tsv([cols] + (rows if rows is not None else DOCS[year])))
+        for f, r in DICTS.items():
+            z.writestr(f, tsv(r))
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='edrsr_test_')
+        cls.local = os.path.join(cls.tmp, 'arkhivy')
+        os.makedirs(cls.local)
+        for y in range(2024, E.this_year() + 1):     # роки без документів — порожні архіви (тести не йдуть у мережу)
+            make_zip(os.path.join(cls.local, f'edrsr_data_{y}.zip'), y, rows=DOCS.get(y, []))
+        cls.cache = os.path.join(cls.tmp, 'cache')
+        cls.work = os.path.join(cls.tmp, 'work')
+        os.makedirs(cls.work)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def run_cli(self, *args, ok=True):
+        env = dict(os.environ, EDRSR_CACHE=self.cache)
+        r = subprocess.run([sys.executable, '-I', SCRIPT, *args, '--local', self.local], cwd=self.work, env=env,
+                           capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def read(self, name):
+        with open(os.path.join(self.work, name), encoding='utf-8', newline='') as f:
+            return list(csv.DictReader(f, delimiter='\t'))
+
+
+class KeyTests(unittest.TestCase):
+    CASES = ['757/28368/24-к', '757/28368/24', ' 757 / 28368 / 24-К ', '280/8549/21 ', '280/8549/21 ',
+             '﻿280/8549/21', '10/б-711', '10/б-743', '2-98-09', '640/22256/21-а', 'a\tb c', '757/28368/24-ц ']
+
+    def test_python_sql_same(self):
+        import duckdb
+        con = duckdb.connect()
+        con.execute('CREATE TABLE c(cause_num VARCHAR)')
+        con.executemany('INSERT INTO c VALUES (?)', [[x] for x in self.CASES])
+        got = dict(con.execute(f"SELECT cause_num, {E.case_key_sql('cause_num')} FROM c").fetchall())
+        for x in self.CASES:
+            self.assertEqual(got[x], E.case_key(x), repr(x))
+
+    def test_values(self):
+        self.assertEqual(E.case_key('757/28368/24-к'), '757/28368/24')
+        self.assertEqual(E.case_key('280/8549/21 '), '280/8549/21')
+        self.assertNotEqual(E.case_key('10/б-711'), E.case_key('10/б-743'))   # цифровий хвіст — частина номера
+
+    def test_years_from_case(self):
+        y = E.this_year()
+        self.assertEqual(E.years_from_case(['757/28368/24-к']), list(range(2024, y + 1)))
+        self.assertEqual(E.years_from_case(['757/1/25', '640/2/21']), list(range(2021, y + 1)))
+        self.assertEqual(E.years_from_case(['757/%/26-к'])[0], 2026)
+        self.assertIsNone(E.years_from_case(['10/2456']))
+        self.assertEqual(E.years_from_case(['2-1/99'])[0], 2006)          # 1999 → архіви лише з 2006
+
+
+class DocYearTests(unittest.TestCase):
+    def test_bounds(self):
+        m = {2006: (2, 1472696), 2007: (39579, 6423999), 2025: (124175905, 133050995), 2026: (133050996, 142295374)}
+        self.assertEqual(E.years_of_doc(100000, m), [2007, 2006])           # давні роки перетинаються
+        self.assertEqual(E.years_of_doc(133050995, m), [2025])
+        self.assertEqual(E.years_of_doc(150000000, m), list(range(E.this_year(), 2025, -1)))  # новіший за всі межі
+        self.assertEqual(E.years_of_doc(150000000, {2025: (1, 10)}), list(range(E.this_year(), 2024, -1)))
+        self.assertEqual(E.years_of_doc(50000000, m), [])
+
+
+class JudgeTests(unittest.TestCase):
+    def test_match(self):
+        self.assertTrue(E.judge_match('Вовк С. В.', 'Вовк Сергій Володимирович'))
+        self.assertTrue(E.judge_match('Вовк Сергій Володимирович', 'С.В. Вовк'))
+        self.assertFalse(E.judge_match('Вовк С. В.', 'Вовк О. В.'))
+
+
+class CliTests(Base):
+    def test_meta_case_without_years(self):
+        r = self.run_cli('meta', '--case', '757/28368/24-к', '--out', 'k1.tsv')
+        rows = self.read('k1.tsv')
+        self.assertEqual(sorted(x['doc_id'] for x in rows), ['120000001', '120000004', '125000001'])
+        self.assertIn('Роки надходження за номером справи', r.stderr)
+        with open(os.path.join(self.work, 'k1.tsv.pidsumok.json'), encoding='utf-8') as f:
+            p = json.load(f)
+        self.assertEqual(p['dokumentiv'], 3)
+        self.assertEqual(p['vylucheno_status0'], 1)
+        self.assertTrue(any('status 0' in u for u in p['poperedzhennia']))
+        self.assertIn('date_publ', rows[0])
+
+    def test_include_removed(self):
+        self.run_cli('meta', '--case', '757/28368/24-к', '--include-removed', '--out', 'k1r.tsv')
+        self.assertEqual(len(self.read('k1r.tsv')), 4)
+
+    def test_nbsp_case_found(self):
+        self.run_cli('meta', '--years', '2024', '--case', '280/8549/24', '--out', 'nbsp.tsv')
+        self.assertEqual([x['doc_id'] for x in self.read('nbsp.tsv')], ['120000003'])
+
+    def test_meta_without_years_and_case_fails(self):
+        r = self.run_cli('meta', '--court', '2606', '--out', 'x.tsv', ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('--years', r.stderr)
+
+    def test_judge(self):
+        self.run_cli('meta', '--years', '2024-2025', '--court', '2606', '--judge', 'Вовк С. В.', '--out', 'j.tsv')
+        self.assertEqual(sorted(x['doc_id'] for x in self.read('j.tsv')), ['120000003', '125000002'])
+
+    def test_doc_with_years(self):
+        self.run_cli('doc', '--id', 'https://reyestr.court.gov.ua/Review/125000002', '--years', '2025', '--out', 'd.tsv')
+        self.assertEqual([x['cause_num'] for x in self.read('d.tsv')], ['10/б-711'])
+
+    def test_report_xlsx(self):
+        import datetime as dt, openpyxl
+        self.run_cli('meta', '--case', '757/28368/24-к', '--include-removed', '--out', 'rep.tsv')
+        env = dict(os.environ, EDRSR_CACHE=self.cache)
+        tdir = os.path.join(self.work, 'texts')
+        os.makedirs(tdir, exist_ok=True)
+        with open(os.path.join(tdir, '120000001.txt'), 'w', encoding='utf-8') as f:
+            f.write('коротко')
+        r = subprocess.run([sys.executable, '-I', SCRIPT, 'report', '--in', 'rep.tsv', '--dir', 'texts', '--xlsx', 'rep.xlsx'],
+                           cwd=self.work, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wb = openpyxl.load_workbook(os.path.join(self.work, 'rep.xlsx'))
+        ws = wb['Реєстр']
+        head = [c.value for c in ws[1]]
+        self.assertIsInstance(ws.cell(row=2, column=head.index('Дата ухвалення') + 1).value, dt.datetime)
+        zatr = {ws.cell(row=i, column=head.index('doc_id') + 1).value: ws.cell(row=i, column=head.index('Затримка надсилання, днів') + 1).value
+                for i in range(2, ws.max_row + 1)}
+        self.assertEqual(zatr['125000001'], 253)                          # 29.05.2025 → 06.02.2026
+        tekst = {ws.cell(row=i, column=head.index('doc_id') + 1).value: ws.cell(row=i, column=head.index('Текст') + 1).value
+                 for i in range(2, ws.max_row + 1)}
+        self.assertIn('майже порожній', tekst['120000001'])
+        self.assertIn('Справи', wb.sheetnames)
+        self.assertEqual(wb['Справи'].max_row, 2)                          # одна справа (ключ без суфікса)
+
+
+class SchemaTests(Base):
+    def test_new_and_missing_columns_warn(self):
+        loc = os.path.join(self.tmp, 'arkhivy2')
+        os.makedirs(loc)
+        cols = [c for c in COLS if c != 'judge'] + ['nova_kolonka']
+        rows = [[v for c, v in zip(COLS, r) if c != 'judge'] + ['x'] for r in DOCS[2024]]
+        make_zip(os.path.join(loc, 'edrsr_data_2024.zip'), 2024, cols, rows)
+        env = dict(os.environ, EDRSR_CACHE=os.path.join(self.tmp, 'cache2'))
+        r = subprocess.run([sys.executable, '-I', SCRIPT, 'meta', '--years', '2024', '--court', '2606', '--out', 's.tsv',
+                            '--local', loc], cwd=self.work, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        self.assertIn('нові колонки nova_kolonka', r.stderr)
+        self.assertIn('немає колонок judge', r.stderr)
+
+
+class LockTests(unittest.TestCase):
+    def test_lock_reentrant_between_years(self):
+        old = E.CACHE
+        E.CACHE = tempfile.mkdtemp()
+        try:
+            with E.year_lock(2024):
+                with E.year_lock(2025):
+                    pass
+        finally:
+            shutil.rmtree(E.CACHE, ignore_errors=True)
+            E.CACHE = old
+
+
+if __name__ == '__main__':
+    unittest.main()
