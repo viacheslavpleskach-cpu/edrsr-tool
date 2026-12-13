@@ -1,0 +1,20 @@
+# Перевіряє, що після зміни теки plugins/edrsr-court-decisions піднято version у її plugin.json і що «Скіл версії …» у SKILL.md з нею збігається.
+# Без нової version claude.ai не побачить оновлення плагіна. Якщо перевірка «червона», GitHub надсилає лист.
+# Автор: В'ячеслав Плескач. З 14.12.2026.
+name: Версія плагіна edrsr-court-decisions
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  versiia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Попередній стан main
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        run: git fetch --depth=1 origin "${{ github.event.before }}"
+      - name: Перевірити версію
+        run: python3 -I skil/versiia.py --perevirka "${{ github.event_name == 'push' && github.event.before || '' }}"
