@@ -102,6 +102,14 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(E.case_key('280/8549/21 '), '280/8549/21')
         self.assertNotEqual(E.case_key('10/б-711'), E.case_key('10/б-743'))   # цифровий хвіст — частина номера
 
+    def test_case_keys_dviinyky(self):
+        # 4.1.3: «990SCGC/20/24» латиницею має знаходити запис реєстру «990SСGС/20/24» (обидві «С» кириличні)
+        keys = E.case_keys('990SCGC/20/24')
+        self.assertIn(E.case_key('990S\u0421G\u0421/20/24'), keys)
+        self.assertEqual(len(keys), 4)
+        self.assertEqual(E.case_keys('757/28368/24-к'), ['757/28368/24'])
+        self.assertLessEqual(len(E.case_keys('АКМОЕСТАВХРКМ/1/22')), 3)    # понад 64 варіанти — лише три
+
     def test_years_from_case(self):
         y = E.this_year()
         self.assertEqual(E.years_from_case(['757/28368/24-к']), list(range(2024, y + 1)))

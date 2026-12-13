@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.1.2 (13.12.2026): для документів з doc_id до 23,9 млн посилання — пошук сайту за
+Автор: В'ячеслав Плескач. Версія 4.1.3 (13.12.2026): номер справи в --case (meta, all, nove) шукається з усіма
+варіантами літер-двійників кирилиці й латиниці («990SCGC/20/24» знаходить записане в реєстрі «990SСGС/20/24» — у
+номерах Великої Палати ВС з літерами SCGC «С» — кирилична: 674 документи 2024–2026 рр., латинський запит їх не знаходив);
+до 64 варіантів на номер, понад — вихідний, усі латинські й усі кириличні; документи, знайдені за іншим написанням,
+називаються. Версія 4.1.2 (13.12.2026): для документів з doc_id до 23,9 млн посилання — пошук сайту за
 реєстраційним номером https://reyestr.court.gov.ua/?reg_numb=<doc_id> (номер у заголовку сторінки сайту = doc_id, зміщено
 лише адресу сторінки). Версія 4.1.1 (13.12.2026): попередження про тезок і тоді, коли записи ПІБ, що збіглися,
 мають різні ініціали (раніше — лише різні повні ПІБ); для документів з doc_id до 23,9 млн (≈ до кінця травня 2012 р.)
@@ -654,6 +658,44 @@ def case_key(s):
     return re.sub(r'-[^/0-9-]{1,4}$', '', _PROBILY_RE.sub('', s or '').lower())
 
 
+# 4.1.3: літери-двійники (після lower()): латинська ↔ кирилична. У реєстрі номери з літерами бувають записані
+# змішано (Велика Палата ВС: «990SСGС/…/…» — S і G латинські, обидві «С» кириличні).
+DVIINYKY = dict(zip('aceiopxykmhtb', 'асеіорхукмнтв'))
+DVIINYKY.update({v: k for k, v in DVIINYKY.items()})
+
+
+def case_keys(c, mezha=64):
+    """Ключі справи з усіма варіантами літер-двійників (≤ mezha; понад — вихідний, усі латинські, усі кириличні)."""
+    k = case_key(c)
+    poz = [i for i, ch in enumerate(k) if ch in DVIINYKY]
+    if not poz:
+        return [k]
+    if 2 ** len(poz) > mezha:
+        lat = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch >= 'а' else ch for ch in k)
+        kyr = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch < 'а' else ch for ch in k)
+        return list(dict.fromkeys([k, lat, kyr]))
+    out = []
+    for m in range(2 ** len(poz)):
+        z = list(k)
+        for j, i in enumerate(poz):
+            if m >> j & 1:
+                z[i] = DVIINYKY[z[i]]
+        out.append(''.join(z))
+    return list(dict.fromkeys(out))
+
+
+def inshe_napysannia(rows, cs):
+    """4.1.3: документи, номер яких у реєстрі записано іншими літерами, ніж у запиті (двійники)."""
+    zapyt = {case_key(c) for c in cs}
+    inshi = sorted({r['cause_num'] for r in rows if case_key(r.get('cause_num', '')) not in zapyt
+                    and any(ch in DVIINYKY for ch in case_key(r.get('cause_num', '')))})
+    if inshi:
+        poz = lambda x: ''.join(f'[{ch}]' if 'а' <= ch.lower() <= 'ґ' or ch.lower() in 'іїєґ' else ch for ch in x)
+        uvaga('номер справи в реєстрі записано іншими літерами, ніж у запиті (у [дужках] — кириличні): '
+              + ', '.join(poz(x) for x in inshi[:5]) + '. Візуально номер той самий; для пошуку в текстах і Excel '
+              'брати написання реєстру.')
+
+
 def years_from_case(cases):
     """3.11: роки надходження для --case без --years — від найранішого року в номерах справ до поточного.
     Рік — дві цифри після останньої «/» («757/28368/24-к» → 2024). Номер без року → None."""
@@ -1144,7 +1186,7 @@ def cmd_meta(a):
     a.date_from = iso_date(a.date_from, '--from') if a.date_from else None
     a.date_to = iso_date(a.date_to, '--to') if a.date_to else None
     like = [c for c in cs if '%' in c or '_' in c]
-    exact = [case_key(c) for c in cs if c not in like]
+    exact = list(dict.fromkeys(k for c in cs if c not in like for k in case_keys(c)))
     con = duckdb.connect()
     parts, used = [], []
     court_codes = [c.strip().zfill(4) for c in a.court.split(',') if c.strip()] if a.court else []
@@ -1237,6 +1279,9 @@ def cmd_meta(a):
     vyl = [r for r in rows if r[si] == '0']
     if not a.include_removed:
         rows = [r for r in rows if r[si] != '0']
+    if cs and not like:
+        ci = cols.index('cause_num')
+        inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
     write_tsv(a.out, cols, rows)
     log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     if vyl:
@@ -1417,7 +1462,7 @@ def cmd_nove(a):
     vid = (dt.date.today() - dt.timedelta(days=a.dniv)).isoformat()
     cs = [c.strip() for c in (a.case or '').split(',') if c.strip()]
     like = [c for c in cs if '%' in c or '_' in c]
-    exact = [case_key(c) for c in cs if c not in like]
+    exact = list(dict.fromkeys(k for c in cs if c not in like for k in case_keys(c)))
     con = duckdb.connect()
     parts, used = [], []
     ix = indeks() if not a.local else None
@@ -1474,6 +1519,9 @@ def cmd_nove(a):
     vyl = [r for r in rows if r[si] == '0']
     if not a.include_removed:
         rows = [r for r in rows if r[si] != '0']
+    if cs and not like:
+        ci = cols.index('cause_num')
+        inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
     write_tsv(a.out, cols, rows)
     log(f'Оприлюднено з {vid}: {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     if vyl and not a.include_removed:
