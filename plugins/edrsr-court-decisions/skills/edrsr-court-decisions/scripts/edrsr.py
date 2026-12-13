@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.1.3 (13.12.2026): номер справи в --case (meta, all, nove) шукається з усіма
+Автор: В'ячеслав Плескач. Версія 4.1.4 (14.12.2026): номер набору нового року на сайті ДСА — з каталогу ДСА, а якщо
+каталог не відповів чи набору там немає — з назви набору на data.gov.ua («…-za-2027-rik_<N>»; каталог без заголовка
+Referer відповідає «error code: lmlkhg»); архів порталу — найновіший zip-ресурс року за last_modified, а не перший у
+переліку; VERSION = 4.1.4 (у 4.1.3 лишалося 4.1.2). Версія 4.1.3 (13.12.2026): номер справи в --case (meta, all, nove) шукається з усіма
 варіантами літер-двійників кирилиці й латиниці («990SCGC/20/24» знаходить записане в реєстрі «990SСGС/20/24» — у
 номерах Великої Палати ВС з літерами SCGC «С» — кирилична: 674 документи 2024–2026 рр., латинський запит їх не знаходив);
 до 64 варіантів на номер, понад — вихідний, усі латинські й усі кириличні; документи, знайдені за іншим написанням,
@@ -100,7 +103,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.1.2'
+VERSION = '4.1.4'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -273,20 +276,36 @@ def portal_pkg(year, quick=False):
 
 
 def dsa_page_no(year):
-    """Номер сторінки набору на сайті ДСА: вшитий або з каталогу (для нових років)."""
+    """Номер сторінки набору на сайті ДСА: вшитий, з каталогу ДСА або з назви набору на data.gov.ua (для нових років).
+
+    4.1.4: каталог https://dsa.court.gov.ua/opendata_data.php відповідає лише із заголовком Referer сторінки каталогу
+    (без нього — «error code: lmlkhg»); запасний шлях — набори ДСА, віддзеркалені на портал, мають у назві номер
+    сторінки ДСА («…-za-2026-rik_7636»).
+    """
     if year in DSA:
         return DSA[year]
-    data = urllib.parse.urlencode({'sEcho': 1, 'iColumns': 4, 'iDisplayStart': 0, 'iDisplayLength': 1000, 'iSortCol_0': 3,
-                                   'sSortDir_0': 'desc', 'q_ver': 'arbitr', 'date': '~', 'sSearch': '', 'court': ''}).encode()
-    req = urllib.request.Request(DSA_HOST + '/opendata_data.php', data=data, headers={
-        'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest',
-        'Referer': DSA_HOST + '/dsa/inshe/oddata/', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'})
-    rows = json.loads(urllib.request.urlopen(req, timeout=120, context=ssl_ctx()).read())['aaData']
-    hits = [int(m.group(1)) for r in rows if re.match(rf'Єдиний державний реєстр судових рішень за {year} рік\.', r[0])
-            for m in [re.search(r'oddata/(\d+)', r[4])] if m]
-    if not hits:
-        raise LookupError(f'На сайті ДСА не знайдено набору ЄДРСР за {year} рік (каталог: {DSA_HOST}/dsa/inshe/oddata/)')
-    return max(hits)
+    pomylka = None
+    try:
+        data = urllib.parse.urlencode({'sEcho': 1, 'iColumns': 4, 'iDisplayStart': 0, 'iDisplayLength': 1000, 'iSortCol_0': 3,
+                                       'sSortDir_0': 'desc', 'q_ver': 'arbitr', 'date': '~', 'sSearch': '', 'court': ''}).encode()
+        req = urllib.request.Request(DSA_HOST + '/opendata_data.php', data=data, headers={
+            'User-Agent': UA, 'X-Requested-With': 'XMLHttpRequest',
+            'Referer': DSA_HOST + '/dsa/inshe/oddata/', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'})
+        rows = json.loads(urllib.request.urlopen(req, timeout=120, context=ssl_ctx()).read())['aaData']
+        hits = [int(m.group(1)) for r in rows if re.match(rf'Єдиний державний реєстр судових рішень за {year} рік\.', r[0])
+                for m in [re.search(r'oddata/(\d+)', r[4])] if m]
+        if hits:
+            return max(hits)
+    except Exception as e:
+        pomylka = str(e)[:100]
+    try:  # запасний шлях: номер сторінки ДСА в назві набору на порталі
+        m = re.search(r'_(\d+)$', portal_pkg(year, quick=True).get('name') or '')
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    raise LookupError(f'На сайті ДСА не знайдено набору ЄДРСР за {year} рік (каталог: {DSA_HOST}/dsa/inshe/oddata/'
+                      + (f'; каталог не відповів: {pomylka}' if pomylka else '') + ')')
 
 
 def utc_ts(s):
@@ -542,7 +561,9 @@ def _year_dir(year, local=None):
         try:
             meta = portal_pkg(year, quick=bool(cands))
             zips = [r for r in meta['resources'] if r['name'].endswith('.zip')]
-            r0 = ([r for r in zips if r['name'] == f'edrsr_data_{year}.zip'] or zips)[0]
+            # 4.1.4: найновіший за last_modified, а не перший у переліку (порядок ресурсів порталу не гарантований)
+            r0 = max([r for r in zips if r['name'] == f'edrsr_data_{year}.zip'] or zips,
+                     key=lambda r: r.get('last_modified') or r.get('created') or '')
             stamp = meta['metadata_modified']
             cands.append({'dz': 'portal', 'url': r0['url'], 'stamp': stamp,
                           'ts': utc_ts(r0.get('last_modified') or stamp),
