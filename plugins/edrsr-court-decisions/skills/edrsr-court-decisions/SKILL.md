@@ -5,7 +5,7 @@ description: "Судові дані з відкритих даних: рішен
 
 # ЄДРСР: вибірка судових рішень з відкритих даних
 
-Автор: В'ячеслав Плескач. Скіл версії 6.4.5 (14.12.2026), скрипт `edrsr.py` 4.1.4. Історія версій — `CHANGELOG.md` теки скіла.
+Автор: В'ячеслав Плескач. Скіл версії 6.4.6 (18.12.2026), скрипт `edrsr.py` 4.1.4. Історія версій — `CHANGELOG.md` теки скіла.
 
 Скіл постачається плагіном «edrsr-court-decisions» з публічного репозиторію https://github.com/viacheslavpleskach-cpu/edrsr-tool; claude.ai оновлює його сам після push (запасний шлях — ZIP скіла з Releases). Скрипт змінювати лише в репозиторії; після зміни — оновити копію в плагіні (`bash skil/zibraty.sh <тека> --onovyty-plahin`) і підняти `version` у `plugin.json`. Копія для скриптів sdi-tools — `edrsr_vybirka.py` у репозиторії sdi-tools.
 
@@ -64,6 +64,7 @@ python3 -c "import duckdb, striprtf, openpyxl, pypdf" || python3 -m pip install 
 | Рішення за посиланням чи id | `doc --id "https://reyestr.court.gov.ua/Review/133055529, 138113059" --out doc.tsv` |
 | Нові документи (моніторинг) | `nove --dniv 7 --case "757/28368/24-к, 303/1180/24" --out nove.tsv` (оприлюднені за останні N днів; також `--court`, `--court-name`, `--judge`) |
 | Затримка надсилання до реєстру: суддя на тлі суду | `zatrymka --years 2025-2026 --court-name "Печерський районний" --judge "Вовк С.В." --from 2025-01-01 [--kind 2] [--porih 30] [--top 30] --out vovk_zatrymka` → `.xlsx` (підсумок, рейтинг суддів суду, помісячно, топ документів), `.tsv`, `.sud.tsv` |
+| Строки розгляду справ судді на тлі суду (тривалий розгляд; напр. ст. 286 КАС) | 1) `python3 -I /home/claude/sdi-tools/stroky_porivniannia.py dani --sud-kod <код> --vyd 4 --vid 2021-01-11 --do 2025-08-06 --vykhid <тека>` (ЄДРСР, протоколи — add_repo protokoly-indeks для читання, тексти); 2) `… analiz --vykhid <тека> --sud-kod <код> --vyd 4 --vid … --do … --suddia "Прізвище І. Б." --kategoriia 286 --strok 10 [--sprava <№ скаржника>] [--periody "РРРР-ММ-ДД:РРРР-ММ-ДД,…"] [--suddi "прізвища з ухвали"] [--sud-nazva "<повна назва>"]` → Excel: справи судді з посиланнями на ухвалу про відкриття й рішення, порівняння суддів суду і за роками (формули), місце справи скаржника за тривалістю, незавершені на дату, навантаження за видами судочинства (sdi-tools ≥ 1.36.0; параметри й обмеження — шапка скрипта) |
 | Тексти | `texts --in sprava.tsv --dir texts --keep-rtf` |
 | Пов'язані провадження за номером ЄРДР | після `texts`: `erdr --in vybirka.tsv --dir texts --out erdr.tsv` (справи вибірки зі спільним номером; `--nomer …` — лише ці номери; описки → `erdr.opysky.tsv`) |
 | Пошук за текстом | `grep --in suddia.tsv --dir texts --pattern "скарг\w* на постанову" --out hits.tsv` (документи зі збігом → `hits.tsv.docs.tsv`; `--invert` — без збігу) |
