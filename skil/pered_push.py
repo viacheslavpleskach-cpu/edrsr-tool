@@ -23,6 +23,12 @@
      що номер нової версії є в журналі рівно в одному записі.
   5. Автор кожного ненадісланого коміту — В'ячеслав Плескач.
 Коди: 0 — можна push; 1 — виправне (автор, версія, журнал); 2 — зупинитися й показати власнику.
+
+1.1 (19.12.2026): після коду 0 запам'ятовується перевірений HEAD (.git/pered_push_ok). Якщо наступна перевірка в тому
+самому клоні бачить цей коміт уже в origin/main (тобто його відправлено) і він лежить в історії HEAD, початком роботи
+стає він: власний попередній push більше не вважається «змінами інших» (раніше — хибний код 2, коли другий коміт того
+самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
+як і раніше.
 """
 import importlib.util
 import json
@@ -40,6 +46,7 @@ KORIN = V.KORIN
 PLUGIN_REL = str(V.PLUGIN.relative_to(KORIN))
 AVTOR = ("В'ячеслав Плескач", "viacheslavpleskach-cpu@users.noreply.github.com")
 BAZA_FAIL = ".git/pered_push_baza"
+OK_FAIL = ".git/pered_push_ok"   # 1.1: HEAD, що пройшов перевірку з кодом 0
 ZAHLUSHKA = "@@VERSIIA@@"
 RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
 
@@ -173,6 +180,10 @@ def zapys_versii(v):
     return re.compile(r"^- (Плагін " + re.escape(v) + r"\.|\*\*" + re.escape(v) + r"\*\*)", re.M)
 
 
+def predok(a, b):
+    return subprocess.run(["git", "-C", str(KORIN), "merge-base", "--is-ancestor", a, b]).returncode == 0
+
+
 def pochatok():
     git("fetch", "-q", "origin", "main")
     sha = git("rev-parse", "origin/main").strip()
@@ -191,6 +202,14 @@ def perevirka(testy=False):
     baza = zberezhena.read_text().strip() if zberezhena.exists() else git("merge-base", "HEAD", "origin/main").strip()
     if git("cat-file", "-t", baza, check=False).strip() != "commit":
         raise Zupynka(2, f"Базового коміту {baza[:7]} немає в клоні — запустіть із повнішим клоном (git fetch --unshallow).")
+    ok = KORIN / OK_FAIL                                  # 1.1: власний попередній push — новий початок роботи
+    if ok.exists():
+        s = ok.read_text().strip()
+        if (s != baza and git("cat-file", "-t", s, check=False).strip() == "commit" and predok(baza, s)
+                and predok(s, "origin/main") and predok(s, "HEAD")):
+            print(f"• власний попередній push {s[:7]} (перевірка — код 0) враховано як початок роботи")
+            baza = s
+            zberezhena.write_text(s + "\n", encoding="utf-8")
     if not git("rev-list", "origin/main..HEAD").split():
         raise Zupynka(1, "Немає ненадісланих комітів — push не потрібен.")
     bazova_v = versiia_u(baza)
@@ -264,6 +283,7 @@ def perevirka(testy=False):
         if r.returncode != 0:
             raise Zupynka(1, "Офлайн-тести не пройшли:\n" + r.stderr[-3000:])
         povidomlennia.append("офлайн-тести — OK")
+    (KORIN / OK_FAIL).write_text(git("rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
     komity = git("log", "--format=  %h %s", "origin/main..HEAD").rstrip()
     print("\n".join(f"• {p}" for p in povidomlennia))
     if chuzhi:
