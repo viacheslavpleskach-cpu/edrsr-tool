@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
+
+Автор: В'ячеслав Плескач. Версія 1.0.0 (19.12.2026).
+
+Навіщо. Номери ЄРДР у текстах ЄДРСР не знеособлені, але в метаданих їх немає, а `edrsr.py erdr` знаходить зв'язки лише
+в межах однієї вибірки з уже завантаженими текстами. Покажчик зберігає пари «номер ЄРДР — документ» для обраних судів і
+років, тож `edrsr.py erdr --nomer … / --case …` без `--in` шукає по всьому покажчику за секунди.
+Обсяг (рішення власника 19.12.2026, пілот — «ЄРДР_пілот_контекст_і_план.md» проєкту «СДІ»): кримінальні документи
+(justice_kind 2), ухвалені з 2018 р., чотирьох судів — Печерський районний суд м. Києва (2606), Київський апеляційний
+суд (4824), Вищий антикорупційний суд (4910), Касаційний кримінальний суд ВС (9941).
+
+Файли (реліз e-РРРРММДД-ГГХХ у edrsr-indeks; опис — erdr_meta.json у main), по року УХВАЛЕННЯ:
+  pary_РРРР.parquet    — пара (номер ЄРДР, документ): erdr, doc_id, k (ключ справи), cause_num, court_code, court_name,
+                         adjudication_date, judgment_code, judgment_form, judge, pozytsiia (shapka / motyvuvalna /
+                         rezoliutyvna — частина тексту, де номер трапився вперше);
+  opysky_РРРР.parquet  — числа після «провадження №» іншої довжини, ніж 17 цифр (імовірні описки): nomer + ті самі
+                         колонки документа; edrsr.py зіставляє їх з номером запиту (одна цифра пропущена чи зайва);
+  dok_РРРР.parquet     — облік документів: doc_id, k, court_code, adjudication_date, date_publ, status, tekst
+                         (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу чи немає посилання),
+                         nomeriv;
+  erdr.json            — опис: суди, роки, кількість, джерело метаданих, файли з sha256.
+Тексти в покажчик не потрапляють (читаються й одразу відкидаються).
+
+Команди:
+  zbir       --out ТЕКА --roky 2018-2020 [--baza ТЕКА|auto|none] [--sudy …] [--limit N] [--threads 16]
+             — повністю перебудувати ці роки; решта років — з --baza (auto — чинний реліз з GitHub)
+  dorakhunok --out ТЕКА [--baza auto|ТЕКА] — нові й змінені документи всіх років (нове оприлюднення, вилучення з
+             доступу, повтор невдалих завантажень); роки, яких ще немає (новий рік), — повністю
+  perevir    --dir ТЕКА [--sha]
+  publikuj   --dir ТЕКА --repo ВЛАСНИК/РЕПО [--zalyshyty 2] [--lokalno ТЕКА] [--lantsiuh 'РОКИ;РОКИ']
+Токен для publikuj — GH_TOKEN або GITHUB_TOKEN (Contents: Read and write лише для репозиторію індексу).
+Навантаження на od.reyestr.court.gov.ua: власний User-Agent, 16 потоків (≈20 док/с, пілот 19.12.2026 — без 429/503);
+після 50 відповідей 429/503 збір зупиняється без публікації (код 3) — частковий рік не публікується.
+
+Приклад (edrsr.py лежить поруч):
+  python3 -I erdr_indeks.py zbir --roky 2025 --out ix_erdr --baza none
+  python3 -I erdr_indeks.py perevir --dir ix_erdr --sha
+  python3 -I erdr_indeks.py publikuj --dir ix_erdr --lokalno /tmp/vyd
+"""
+import argparse, csv, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+VERSION = '1.0.0'
+FORMAT = 1
+HERE = os.path.dirname(os.path.abspath(__file__))
+SUDY = '2606,4824,4910,9941'
+VID = 2018
+PREF = 'e'
+META = 'erdr_meta.json'
+MAKS_429 = 50
+
+
+def load_edrsr():
+    for p in (os.path.join(HERE, 'edrsr.py'), os.path.join(HERE, 'scripts', 'edrsr.py')):
+        if os.path.exists(p):
+            spec = importlib.util.spec_from_file_location('edrsr', p)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m, p
+    sys.exit('Немає edrsr.py поруч з erdr_indeks.py (потрібна версія 4.1.5+).')
+
+
+E, E_PATH = load_edrsr()
+log = E.log
+UA = f'erdr_indeks.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'
+
+PARY_KOL = ['erdr', 'doc_id', 'k', 'cause_num', 'court_code', 'court_name', 'adjudication_date', 'judgment_code',
+            'judgment_form', 'judge', 'pozytsiia']
+OPYSKY_KOL = ['nomer'] + PARY_KOL[1:10]
+DOK_KOL = ['doc_id', 'k', 'court_code', 'adjudication_date', 'date_publ', 'status', 'tekst', 'nomeriv']
+TYPY = {'doc_id': 'BIGINT', 'judgment_code': 'INTEGER', 'adjudication_date': 'DATE', 'date_publ': 'DATE',
+        'status': 'INTEGER', 'tekst': 'INTEGER', 'nomeriv': 'INTEGER'}
+
+# частини тексту: «ВСТАНОВИВ» відкриває мотивувальну, остання «УХВАЛИВ/ПОСТАНОВИВ/ЗАСУДИВ/ВИРІШИВ:» — резолютивну
+MOTYV_RE = re.compile(r'В\s*С\s*Т\s*А\s*Н\s*О\s*В\s*И\s*(?:В|Л\s*А)\b')
+REZ_RE = re.compile(r'(?:У\s*Х\s*В\s*А\s*Л\s*И\s*(?:В|Л\s*А)|П\s*О\s*С\s*Т\s*А\s*Н\s*О\s*В\s*И\s*(?:В|Л\s*А)|'
+                    r'З\s*А\s*С\s*У\s*Д\s*И\s*(?:В|Л\s*А)|В\s*И\s*Р\s*І\s*Ш\s*И\s*(?:В|Л\s*А))\s*:')
+
+
+def pozytsiia(tekst, poz, m=None, rz=None):
+    if m or rz:
+        if rz is not None and poz >= rz and (m is None or rz > m):
+            return 'rezoliutyvna'
+        if m is not None and poz >= m:
+            return 'motyvuvalna'
+        return 'shapka'
+    v = poz / max(len(tekst), 1)
+    return 'shapka' if v < 0.15 else ('rezoliutyvna' if v > 0.85 else 'motyvuvalna')
+
+
+def rozbir(tekst):
+    """Номери ЄРДР (перше входження і частина тексту) та описки одного тексту."""
+    m = MOTYV_RE.search(tekst)
+    rz = None
+    for x in REZ_RE.finditer(tekst):
+        rz = x
+    m, rz = (m.start() if m else None), (rz.start() if rz else None)
+    pershe = {}
+    for x in E.ERDR_RE.finditer(tekst):
+        pershe.setdefault(''.join(x.groups()), x.start())
+    nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items()}
+    opysky = [o for o in dict.fromkeys(E.OPYSKA_RE.findall(tekst)) if len(o) != 17 or o not in nomery]
+    return nomery, opysky
+
+
+# ---------------------------------------------------------------- метадані
+def vybirka(roky, sudy, tmp):
+    """Метадані документів (із вилученими) за роками ухвалення — через edrsr.py meta (індекс edrsr-indeks)."""
+    y = E.this_year()
+    out = os.path.join(tmp, 'meta.tsv')
+    cmd = [sys.executable, '-I', E_PATH, 'meta', '--years', f'{min(roky)}-{y}', '--court', sudy, '--kind', '2',
+           '--from', f'{min(roky)}-01-01', '--to', f'{max(roky)}-12-31', '--include-removed', '--out', out]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    sys.stderr.write(r.stderr[-3000:])
+    if r.returncode != 0 or not os.path.exists(out):
+        sys.exit(f'edrsr.py meta завершився з кодом {r.returncode}')
+    rows = [x for x in E.read_tsv(out) if x['adjudication_date'][:4].isdigit() and int(x['adjudication_date'][:4]) in roky]
+    dzh = {}
+    try:
+        dzh = json.load(open(out + '.pidsumok.json', encoding='utf-8')).get('dzherela', {})
+    except Exception:
+        pass
+    return rows, dzh
+
+
+# ---------------------------------------------------------------- тексти
+class Zbir:
+    def __init__(self, threads):
+        self.threads = threads
+        self.ctx = E.ssl_ctx()
+        self.blok = 0                     # відповіді 429/503
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+
+    def tekst(self, url):
+        err = ''
+        for att in range(4):
+            if self.stop.is_set():
+                return None, 'зупинено'
+            try:
+                data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}),
+                                              timeout=40, context=self.ctx).read()
+                if len(data) < 300:
+                    raise IOError('порожня відповідь')
+                raw = data.decode('cp1251', 'replace')
+                if raw.lstrip().startswith('{\\rtf'):
+                    sr = importlib.import_module('striprtf.striprtf')
+                    return sr.rtf_to_text(raw, errors='ignore'), ''
+                return E.html_to_text(raw), ''
+            except urllib.error.HTTPError as e:
+                err = f'HTTP {e.code}'
+                if e.code == 404:
+                    break
+                if e.code in (429, 503):
+                    with self.lock:
+                        self.blok += 1
+                        if self.blok >= MAKS_429:
+                            self.stop.set()
+                    time.sleep(20 * (att + 1))
+                    continue
+            except Exception as e:
+                err = str(e)[:80]
+            time.sleep(2 * (att + 1))
+        return None, err
+
+    def obrobyty(self, rows):
+        """→ {doc_id: (tekst 1/0, nomery {n: pozytsiia}, opysky [..])} для документів зі status≠0 і посиланням."""
+        todo = [r for r in rows if r.get('status') != '0' and r.get('doc_url')]
+        res, t, n, pom = {}, time.time(), 0, 0
+        log(f'Тексти: {len(todo)} документів, {self.threads} потоків')
+
+        def one(r):
+            tx, err = self.tekst(r['doc_url'])
+            if tx is None:
+                return r['doc_id'], (0, {}, []), err
+            nomery, opysky = rozbir(tx)
+            return r['doc_id'], (1, nomery, opysky), ''
+        with ThreadPoolExecutor(self.threads) as ex:
+            for doc_id, v, err in ex.map(one, todo):
+                res[doc_id] = v
+                n += 1
+                pom += v[0] == 0
+                if n % 2000 == 0 or n == len(todo):
+                    dt_ = time.time() - t
+                    log(f'  {n}/{len(todo)} за {dt_:.0f} с ({n / max(dt_, 1):.1f} док/с), помилок {pom}, 429/503: {self.blok}')
+        if self.stop.is_set():
+            log(f'ЗУПИНЕНО: od.reyestr.court.gov.ua відповів 429/503 {self.blok} разів — збір перервано, нічого не '
+                f'публікується (повторити пізніше; потоків не збільшувати)')
+            sys.exit(3)
+        return res
+
+
+# ---------------------------------------------------------------- файли року
+def rik_doc(r):
+    return int(r['adjudication_date'][:4])
+
+
+def ryadky(rows, res):
+    """Рядки трьох таблиць для документів rows за результатами obrobyty."""
+    pary, opysky, dok = [], [], []
+    for r in rows:
+        k = E.case_key(r['cause_num'])
+        spil = [r['doc_id'], k, r['cause_num'], r['court_code'], r['court_name'], r['adjudication_date'],
+                r['judgment_code'], r['judgment_form'], r['judge']]
+        tekst, nomery, op = res.get(r['doc_id'], (-1, {}, []))
+        if r.get('status') == '0' or not r.get('doc_url'):
+            tekst = -1
+        for n, poz in nomery.items():
+            pary.append([n] + spil + [poz])
+        for o in op:
+            opysky.append([o] + spil)
+        dok.append([r['doc_id'], k, r['court_code'], r['adjudication_date'], r.get('date_publ') or '',
+                    r.get('status') or '', tekst, len(nomery)])
+    return pary, opysky, dok
+
+
+def zapys_tsv(path, kol, rows):
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter='\t', lineterminator='\n', quoting=csv.QUOTE_NONE, escapechar='\\')
+        w.writerow(kol)
+        for r in rows:
+            w.writerow([str(x).replace('\t', ' ').replace('\n', ' ') for x in r])
+
+
+def sql_kol(kol):
+    return ', '.join(f"CAST(NULLIF({c}, '') AS {TYPY[c]}) AS {c}" if c in TYPY else c for c in kol)
+
+
+def zapys_roku(con, out, nazva, rik, kol, tsv_novi, stari=None, vyluchyty=None):
+    """<nazva>_<rik>.parquet = (stari без doc_id з vyluchyty) ∪ нові з TSV, сортування за ключем пошуку."""
+    dst = os.path.join(out, f'{nazva}_{rik}.parquet')
+    novi = (f"SELECT {sql_kol(kol)} FROM read_csv('{tsv_novi}', delim='\t', header=true, all_varchar=true, quote='', "
+            f"escape='\\', columns={{{', '.join(repr(c) + ': ' + repr('VARCHAR') for c in kol)}}})")
+    chastyny = [novi]
+    if stari and os.path.exists(stari):
+        umova = ''
+        if vyluchyty:
+            con.execute('CREATE OR REPLACE TEMP TABLE vyl(doc_id BIGINT)')
+            con.executemany('INSERT INTO vyl VALUES (?)', [(int(i),) for i in vyluchyty])
+            umova = ' WHERE doc_id NOT IN (SELECT doc_id FROM vyl)'
+        chastyny.insert(0, f"SELECT {', '.join(kol)} FROM read_parquet('{stari}'){umova}")
+    poriadok = {'pary': 'erdr, doc_id', 'opysky': 'nomer, doc_id', 'dok': 'doc_id'}[nazva]
+    tmp = dst + '.tmp'
+    con.execute(f"COPY (SELECT * FROM ({' UNION ALL '.join(chastyny)}) ORDER BY {poriadok}) TO '{tmp}' "
+                f"(FORMAT parquet, COMPRESSION zstd)")
+    os.replace(tmp, dst)
+
+
+# ---------------------------------------------------------------- база (чинний реліз)
+def meta_url(repo):
+    return os.environ.get('EDRSR_ERDR', f'https://raw.githubusercontent.com/{repo}/main/{META}')
+
+
+def zavantazh_bazu(baza, repo, out):
+    """Файли чинного релізу в out. baza: auto — з GitHub; тека — скопіювати; none — порожньо. → опис (erdr.json) чи None."""
+    os.makedirs(out, exist_ok=True)
+    if baza == 'none':
+        return None
+    if baza != 'auto':
+        for p in glob.glob(os.path.join(baza, '*')):
+            if os.path.isfile(p):
+                shutil.copy2(p, out)
+        f = os.path.join(out, 'erdr.json')
+        return json.load(open(f, encoding='utf-8')) if os.path.exists(f) else None
+    try:
+        meta = json.loads(E.http_get(meta_url(repo), 60))
+    except Exception as e:
+        if '404' in str(e):
+            log('Покажчика ще немає (erdr_meta.json не знайдено) — збираю з нуля')
+            return None
+        raise
+    tag = meta['tag']
+    for n, info in meta['files'].items():
+        p = os.path.join(out, n)
+        url = f'https://github.com/{repo}/releases/download/{tag}/{urllib.request.quote(n)}'
+        with open(p, 'wb') as f:
+            f.write(E.http_get(url, 300))
+        if sha256(p) != info['sha256']:
+            sys.exit(f'Файл {n} релізу {tag} не збігся за sha256')
+    log(f'База: реліз {tag} ({len(meta["files"])} файлів)')
+    return json.load(open(os.path.join(out, 'erdr.json'), encoding='utf-8'))
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def opys(out, sudy, dzherela, rezhym, zbirky=None):
+    """erdr.json: суди, роки, кількість за роками, файли з sha256."""
+    duckdb = E.need('duckdb')
+    con = duckdb.connect()
+    roky, kilk = [], {}
+    for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
+        rik = int(re.search(r'dok_(\d{4})', p).group(1))
+        roky.append(rik)
+        d = con.execute(f"SELECT count(*), count(*) FILTER (WHERE tekst = 1), count(*) FILTER (WHERE tekst = 0), "
+                        f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0) "
+                        f"FROM read_parquet('{p}')").fetchone()
+        pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
+        kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], vylucheno=d[3], z_nomerom=d[4],
+                              par=pr[0], nomeriv=pr[1])
+    imena = {}
+    for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
+        rik = re.search(r'dok_(\d{4})', p).group(1)
+        for nm in con.execute(f"SELECT DISTINCT court_code, court_name FROM read_parquet('{out}/pary_{rik}.parquet')").fetchall():
+            imena[nm[0]] = nm[1]
+    ch = {'format': FORMAT, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'), 'erdr_indeks': VERSION,
+          'edrsr': E.VERSION, 'rezhym': rezhym, 'sudy': {k: imena.get(k, '') for k in sudy.split(',')},
+          'vyd': 'кримінальні (justice_kind 2)', 'roky': roky, 'kilkist': kilk, 'dzherela_metadanykh': dzherela,
+          'zbirky_rokiv': zbirky or {}}
+    ch['files'] = {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': sha256(p)}
+                   for p in sorted(glob.glob(os.path.join(out, '*.parquet')))}
+    json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    return ch
+
+
+# ---------------------------------------------------------------- zbir / dorakhunok
+def cmd_zbir(a):
+    duckdb = E.need('duckdb')
+    roky = E.parse_years(a.roky)
+    out = os.path.abspath(a.out)
+    stary = zavantazh_bazu(a.baza, a.repo, out)
+    tmp = tempfile.mkdtemp(prefix='erdr_ix_')
+    try:
+        rows, dzh = vybirka(roky, a.sudy, tmp)
+        if a.limit:
+            rows = rows[:a.limit]
+        log(f'Метадані: {len(rows)} документів (вилучених {sum(r["status"] == "0" for r in rows)}) за {roky[0]}–{roky[-1]}')
+        res = Zbir(a.threads).obrobyty(rows)
+        con = duckdb.connect()
+        zbirky = dict((stary or {}).get('zbirky_rokiv', {}))
+        for rik in roky:
+            rr = [r for r in rows if rik_doc(r) == rik]
+            pary, opysky, dok = ryadky(rr, res)
+            for nazva, kol, data in (('pary', PARY_KOL, pary), ('opysky', OPYSKY_KOL, opysky), ('dok', DOK_KOL, dok)):
+                f = os.path.join(tmp, f'{nazva}.tsv')
+                zapys_tsv(f, kol, data)
+                zapys_roku(con, out, nazva, rik, kol, f)
+            zbirky[str(rik)] = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
+            log(f'  {rik}: документів {len(dok)}, пар {len(pary)}, описок {len(opysky)}')
+        ch = opys(out, a.sudy, {**(stary or {}).get('dzherela_metadanykh', {}), **dzh}, f'zbir {a.roky}', zbirky)
+        log(f'Готово: {out} — роки {ch["roky"]}, файлів {len(ch["files"])}')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_dorakhunok(a):
+    duckdb = E.need('duckdb')
+    out = os.path.abspath(a.out)
+    stary = zavantazh_bazu(a.baza, a.repo, out)
+    if not stary:
+        sys.exit('Немає чинного покажчика — спершу zbir (рік за роком)')
+    y = E.this_year()
+    roky = list(range(min(stary['roky']), y + 1))
+    tmp = tempfile.mkdtemp(prefix='erdr_ix_')
+    try:
+        con = duckdb.connect()
+        rows, dzh = vybirka(roky, a.sudy, tmp)
+        vidomi = {}
+        for p in glob.glob(os.path.join(out, 'dok_*.parquet')):
+            for doc_id, status, tekst in con.execute(f"SELECT doc_id, status, tekst FROM read_parquet('{p}')").fetchall():
+                vidomi[str(doc_id)] = (str(status) if status is not None else '', tekst)
+        zminy = []
+        for r in rows:
+            v = vidomi.get(r['doc_id'])
+            if v is None or v[0] != r['status'] or v[1] == 0:
+                zminy.append(r)                  # новий, змінено status, або минулого разу не завантажився
+        if a.limit:
+            zminy = zminy[:a.limit]
+        nomeriv_rokiv = sorted({rik_doc(r) for r in zminy})
+        log(f'Дорахунок: метаданих {len(rows)}, відомих {len(vidomi)}, нових чи змінених {len(zminy)} '
+            f'(роки {nomeriv_rokiv})')
+        res = Zbir(a.threads).obrobyty(zminy)
+        zbirky = dict(stary.get('zbirky_rokiv', {}))
+        for rik in nomeriv_rokiv:
+            rr = [r for r in zminy if rik_doc(r) == rik]
+            pary, opysky, dok = ryadky(rr, res)
+            ids = [r['doc_id'] for r in rr]
+            for nazva, kol, data in (('pary', PARY_KOL, pary), ('opysky', OPYSKY_KOL, opysky), ('dok', DOK_KOL, dok)):
+                f = os.path.join(tmp, f'{nazva}.tsv')
+                zapys_tsv(f, kol, data)
+                stari = os.path.join(out, f'{nazva}_{rik}.parquet')
+                zapys_roku(con, out, nazva, rik, kol, f, stari, ids)
+            if str(rik) not in zbirky:
+                zbirky[str(rik)] = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
+            log(f'  {rik}: документів {len(dok)}, пар {len(pary)}, описок {len(opysky)}')
+        ch = opys(out, a.sudy, {**stary.get('dzherela_metadanykh', {}), **dzh}, 'dorakhunok', zbirky)
+        ch['zmin'] = len(zminy)
+        json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        with open(os.path.join(out, '.zmin'), 'w') as f:
+            f.write(str(len(zminy)))
+        log(f'Готово: {out} — змін {len(zminy)}')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- perevir / publikuj
+def cmd_perevir(a):
+    duckdb = E.need('duckdb')
+    d = os.path.abspath(a.dir)
+    ch = json.load(open(os.path.join(d, 'erdr.json'), encoding='utf-8'))
+    con = duckdb.connect()
+    pomylky = []
+    for rik in ch['roky']:
+        f = {n: os.path.join(d, f'{n}_{rik}.parquet') for n in ('pary', 'opysky', 'dok')}
+        for n, p in f.items():
+            if not os.path.exists(p):
+                pomylky.append(f'немає {os.path.basename(p)}')
+        if pomylky:
+            continue
+        povt = con.execute(f"SELECT count(*) - count(DISTINCT doc_id) FROM read_parquet('{f['dok']}')").fetchone()[0]
+        povt_p = con.execute(f"SELECT count(*) - count(DISTINCT (erdr, doc_id)) FROM read_parquet('{f['pary']}')").fetchone()[0]
+        syroty = con.execute(f"SELECT count(*) FROM read_parquet('{f['pary']}') p WHERE doc_id NOT IN "
+                             f"(SELECT doc_id FROM read_parquet('{f['dok']}') WHERE tekst = 1)").fetchone()[0]
+        inshyi = con.execute(f"SELECT count(*) FROM read_parquet('{f['dok']}') WHERE year(adjudication_date) <> {rik}").fetchone()[0]
+        for nazva, v in (('повтори doc_id у dok', povt), ('повтори пар', povt_p),
+                         ('пари без документа з текстом', syroty), ('документи іншого року', inshyi)):
+            if v:
+                pomylky.append(f'{rik}: {nazva} — {v}')
+        k = ch['kilkist'][str(rik)]
+        log(f"  {rik}: документів {k['dokumentiv']}, з текстом {k['z_tekstom']}, з номером {k['z_nomerom']}, "
+            f"не завантажено {k['ne_zavantazheno']}, вилучено {k['vylucheno']}, пар {k['par']}, номерів {k['nomeriv']}")
+    if a.sha:
+        for n, info in ch['files'].items():
+            if sha256(os.path.join(d, n)) != info['sha256']:
+                pomylky.append(f'sha256 не збігся: {n}')
+    if pomylky:
+        for p in pomylky:
+            log('  ПОМИЛКА: ' + p)
+        sys.exit(2)
+    log(f'Перевірено: {len(ch["roky"])} років, {len(ch["files"])} файлів — без помилок')
+
+
+def token():
+    return os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+
+
+def api(method, url, tok, body=None, raw=None, ctype='application/json'):
+    if not url.startswith('http'):
+        url = 'https://api.github.com' + url
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        'Authorization': f'Bearer {tok}', 'Accept': 'application/vnd.github+json', 'User-Agent': UA,
+        'X-GitHub-Api-Version': '2022-11-28', **({'Content-Type': ctype} if data is not None else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            t = r.read()
+            return json.loads(t) if t else None
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f'{method} {url}: HTTP {e.code} {e.read()[:300]!r}')
+
+
+README_DOP = """
+## Покажчик номерів ЄРДР (з 19.12.2026)
+
+- `erdr_meta.json` (тут, у main) — опис чинного релізу покажчика: суди, роки, кількість, файли з sha256.
+- Релізи `e-…` — пари «номер ЄРДР — судове рішення» з текстів ЄДРСР (номери в текстах не знеособлені) для
+  кримінальних документів, ухвалених з 2018 р., чотирьох судів: Печерський районний суд м. Києва, Київський апеляційний
+  суд, Вищий антикорупційний суд, Касаційний кримінальний суд ВС. Тексти не зберігаються; вилучені з доступу документи
+  (status 0) тексту не мають і в покажчик не потрапляють.
+- Збирає процес «Збірка покажчика ЄРДР» (`.github/workflows/erdr.yml`, збирач `erdr_indeks.py` з edrsr-tool): щоденне
+  дорахування нових документів; повна перебудова років — вручну. Пошук — `edrsr.py erdr --nomer … / --case …`.
+"""
+
+
+def cmd_publikuj(a):
+    d = os.path.abspath(a.dir)
+    ch = json.load(open(os.path.join(d, 'erdr.json'), encoding='utf-8'))
+    names = sorted(ch['files']) + ['erdr.json']
+    tag = f"{PREF}-{ch['zibrano'].replace('-', '').replace('T', '-').replace(':', '')}"
+    meta = {'format': FORMAT, 'repo': a.repo, 'tag': tag, 'zibrano': ch['zibrano'], 'sudy': ch['sudy'],
+            'vyd': ch['vyd'], 'roky': ch['roky'], 'kilkist': ch['kilkist'], 'lantsiuh': a.lantsiuh or '',
+            'files': {**ch['files'], 'erdr.json': {'bytes': os.path.getsize(os.path.join(d, 'erdr.json')),
+                                                    'sha256': sha256(os.path.join(d, 'erdr.json'))}}}
+    if a.lokalno:
+        dst = os.path.join(os.path.abspath(a.lokalno), tag)
+        os.makedirs(dst, exist_ok=True)
+        for n in names:
+            shutil.copy2(os.path.join(d, n), dst)
+        json.dump(meta, open(os.path.join(os.path.abspath(a.lokalno), META), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        log(f'«Опубліковано» локально: {dst}')
+        return
+    tok = token()
+    if not tok:
+        sys.exit('Немає GH_TOKEN / GITHUB_TOKEN')
+    import base64
+    rel = api('POST', f'/repos/{a.repo}/releases', tok, {
+        'tag_name': tag, 'name': f"Покажчик ЄРДР: роки {ch['roky'][0]}–{ch['roky'][-1]}, збірка {ch['zibrano']}",
+        'body': f"Автор: {E.AUTHOR}. Пари «номер ЄРДР — судове рішення» з текстів ЄДРСР (відкриті дані ДСА): "
+                f"суди {', '.join(ch['sudy'])}, кримінальні, ухвалені з {ch['roky'][0]} р. Збирач erdr_indeks.py {VERSION}.",
+        'make_latest': 'false'})
+    up = rel['upload_url'].split('{')[0]
+    for n in names:
+        with open(os.path.join(d, n), 'rb') as f:
+            api('POST', f'{up}?name={urllib.request.quote(n)}', tok, raw=f.read(),
+                ctype='application/json' if n.endswith('.json') else 'application/octet-stream')
+    kom = {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'}
+    try:
+        cur = api('GET', f'/repos/{a.repo}/contents/{META}', tok)
+        sha = cur['sha']
+    except RuntimeError as e:
+        if 'HTTP 404' not in str(e):
+            raise
+        sha = None
+    api('PUT', f'/repos/{a.repo}/contents/{META}', tok, {
+        'message': f'{META}: {tag}', 'committer': kom, **({'sha': sha} if sha else {}),
+        'content': base64.b64encode(json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode()})
+    try:                                                   # README: розділ про покажчик — один раз
+        cur = api('GET', f'/repos/{a.repo}/contents/README.md', tok)
+        tekst = base64.b64decode(cur['content']).decode()
+        if '## Покажчик номерів ЄРДР' not in tekst:
+            api('PUT', f'/repos/{a.repo}/contents/README.md', tok, {
+                'message': 'README: покажчик ЄРДР', 'committer': kom, 'sha': cur['sha'],
+                'content': base64.b64encode((tekst.rstrip() + '\n' + README_DOP).encode()).decode()})
+    except RuntimeError as e:
+        log(f'  README не оновлено: {e}')
+    rels = [r for r in api('GET', f'/repos/{a.repo}/releases?per_page=100', tok) if r['tag_name'].startswith(PREF + '-')]
+    rels.sort(key=lambda r: r['tag_name'], reverse=True)
+    for r in rels[a.zalyshyty:]:
+        api('DELETE', f"/repos/{a.repo}/releases/{r['id']}", tok)
+        api('DELETE', f"/repos/{a.repo}/git/refs/tags/{r['tag_name']}", tok)
+        log(f"  видалено старий реліз {r['tag_name']}")
+    log(f'Опубліковано: {a.repo} реліз {tag}, {len(names)} файлів; {META} оновлено')
+
+
+def main():
+    E.utf8_streams()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    z = sp.add_parser('zbir', help='повністю перебудувати роки')
+    z.add_argument('--roky', required=True, help='роки ухвалення, напр. 2018-2020 або 2025')
+    dr = sp.add_parser('dorakhunok', help='нові й змінені документи всіх років')
+    for p in (z, dr):
+        p.add_argument('--out', required=True)
+        p.add_argument('--baza', default='auto', help='auto — чинний реліз з GitHub; тека; none — без бази')
+        p.add_argument('--sudy', default=SUDY, help=f'коди судів через кому (типово {SUDY})')
+        p.add_argument('--threads', type=int, default=16)
+        p.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
+    for p in (z, dr):
+        p.add_argument('--limit', type=int, help='лише перші N документів (перевірка)')
+    p = sp.add_parser('perevir')
+    p.add_argument('--dir', required=True)
+    p.add_argument('--sha', action='store_true')
+    u = sp.add_parser('publikuj')
+    u.add_argument('--dir', required=True)
+    u.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
+    u.add_argument('--zalyshyty', type=int, default=2)
+    u.add_argument('--lokalno')
+    u.add_argument('--lantsiuh', default='', help='роки, які ще збиратимуться наступними запусками (напр. 2020-2021;2022-2023): '
+                   'поки поле не порожнє, щоденний дорахунок процесу не запускається')
+    a = ap.parse_args()
+    {'zbir': cmd_zbir, 'dorakhunok': cmd_dorakhunok, 'perevir': cmd_perevir, 'publikuj': cmd_publikuj}[a.cmd](a)
+
+
+if __name__ == '__main__':
+    main()
