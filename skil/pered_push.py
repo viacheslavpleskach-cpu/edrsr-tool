@@ -29,6 +29,14 @@
 стає він: власний попередній push більше не вважається «змінами інших» (раніше — хибний код 2, коли другий коміт того
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
+
+1.2 (20.12.2026): у кроці 3 номери версій окремих скриптів (*.py) не порівнюються з main — рядок `VERSION = '…'`
+(також VERSIIA, __version__) і «Версія X.Y.Z (дата)» у тексті скрипта (раніше — хибний код 2, коли два чати по черзі
+піднімали версію того самого скрипта поза плагіном: erdr_indeks.py 1.1.0 і 1.2.0, 20.12.2026). Якщо тристороннє
+злиття не чисте (обидва вставили рядки в те саме місце), файл вважається збереженим, коли в ньому є кожен непорожній
+рядок, доданий у main після початку роботи, і не повернувся жоден, що його main прибрав (лічба повторів). Тому,
+розв'язуючи конфлікт, рядки з main лишайте без змін, а свій опис версії додавайте окремими рядками. Конфлікти rebase у скриптах, як і раніше,
+не розв'язуються самі (власна версія скрипта має бути новішою за версію main — її ставлять вручну).
 """
 import importlib.util
 import json
@@ -49,6 +57,9 @@ BAZA_FAIL = ".git/pered_push_baza"
 OK_FAIL = ".git/pered_push_ok"   # 1.1: HEAD, що пройшов перевірку з кодом 0
 ZAHLUSHKA = "@@VERSIIA@@"
 RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
+# 1.2: версія окремого скрипта — константа і «Версія X.Y.Z (дата)» у тексті
+RE_SKRYPT_KONST = re.compile(r"(?m)^([ \t]*(?:VERSION|VERSIIA|__version__)[ \t]*=[ \t]*)(['\"])[^'\"\n]*\2")
+RE_SKRYPT_TEKST = re.compile(r"Версія \d+(?:\.\d+){1,2}(?: \(\d{2}\.\d{2}\.\d{4}\))?")
 
 
 class Zupynka(Exception):
@@ -89,6 +100,33 @@ def vyd_versii(f):
     return None
 
 
+def vyd_versii_skryptu(f):
+    """1.2: як прибрати номери версії окремого скрипта (лише для порівняння в кроці 3, не для розв'язання конфліктів)."""
+    if f.endswith(".py"):
+        return lambda t: RE_SKRYPT_TEKST.sub("Версія " + ZAHLUSHKA,
+                                             RE_SKRYPT_KONST.sub(lambda m: m.group(1) + m.group(2) + ZAHLUSHKA + m.group(2), t))
+    return None
+
+
+def zminy_main_zberezheno(head, baza, main):
+    """1.2: чи є в head кожен непорожній рядок, доданий у main відносно baza, і чи не повернувся прибраний main."""
+    import collections
+    import difflib
+    b, m, h = baza.splitlines(), main.splitlines(), head.splitlines()
+    dod, prybr = collections.Counter(), collections.Counter()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, b, m, autojunk=False).get_opcodes():
+        if tag in ("replace", "delete"):
+            prybr.update(b[i1:i2])
+        if tag in ("replace", "insert"):
+            dod.update(m[j1:j2])
+    cm, ch = collections.Counter(m), collections.Counter(h)
+    if any(l.strip() and ch[l] < cm[l] for l in dod):
+        return False
+    if any(l.strip() and ch[l] > cm[l] for l in prybr):
+        return False
+    return True
+
+
 def zminy(vid, do):
     return [f for f in git("diff", "--name-only", vid, do).splitlines() if f]
 
@@ -97,7 +135,7 @@ def zmineno_po_suti(f, vid, do):
     a, b = pokaz(vid, f), pokaz(do, f)
     if a == b:
         return False
-    norm = vyd_versii(f)
+    norm = vyd_versii(f) or vyd_versii_skryptu(f)
     if norm and a is not None and b is not None:
         return norm(a) != norm(b)
     return True
@@ -229,13 +267,13 @@ def perevirka(testy=False):
             if any(l not in head_t for l in main_t.splitlines() if l.startswith("- ")):
                 vtracheno.append(f)
             continue
-        norm = vyd_versii(f) or (lambda t: t)
+        norm = vyd_versii(f) or vyd_versii_skryptu(f) or (lambda t: t)
         head_t, baza_t, main_t = pokaz("HEAD", f), pokaz(baza, f), pokaz("origin/main", f)
         if head_t is None or main_t is None:
             vtracheno.append(f)
             continue
         zlyte, chysto = zlyty(norm(head_t), norm(baza_t or ""), norm(main_t))
-        if not chysto or zlyte != norm(head_t):
+        if (not chysto or zlyte != norm(head_t)) and not zminy_main_zberezheno(norm(head_t), norm(baza_t or ""), norm(main_t)):
             vtracheno.append(f)
     if vtracheno:
         raise Zupynka(2, "У своїй версії цих файлів немає змін, зроблених у main іншими після початку роботи "
