@@ -150,6 +150,67 @@ class ErdrTests(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class Erdr415Tests(unittest.TestCase):
+    """4.1.5: ключ справи, масові номери, --maks-sprav, імовірні номери описок."""
+    def test_odna_tsyfra(self):
+        self.assertTrue(E.odna_tsyfra('1202500000002082', '12025000000002082'))      # пропущена цифра
+        self.assertTrue(E.odna_tsyfra('423023000000000249', '42023000000000249'))    # зайва цифра
+        self.assertFalse(E.odna_tsyfra('12025000000002083', '12025000000002082'))    # заміна — ні
+        self.assertFalse(E.odna_tsyfra('1202500000002099', '12025000000002082'))
+        self.assertEqual(E.imovirnyi_nomer('1202500000002082', ['12025000000002082'], set()),
+                         ('12025000000002082', 'dokument'))
+        self.assertEqual(E.imovirnyi_nomer('1202500000002082', [], {'12025000000002082'}),
+                         ('12025000000002082', 'sprava'))
+        self.assertEqual(E.imovirnyi_nomer('1202500000002082', ['12025000000002082', '12025000000020822'], set())[1],
+                         'kilka')
+        self.assertEqual(E.imovirnyi_nomer('1202500000002082', [], set()), ('', ''))
+
+    def test_cmd(self):
+        d = tempfile.mkdtemp(prefix='erdr415_')
+        try:
+            cols = ['doc_id', 'cause_num', 'adjudication_date', 'court_name', 'judge', 'judgment_form', 'web_url']
+            masovyi = '12012110060000110'
+            rows = [['1', '752/16875/24', '2025-03-19'], ['2', '752/16875/24-к', '2025-11-17'],
+                    ['3', '757/3/25-к', '2025-01-03']]
+            rows += [[str(10 + i), f'757/{100 + i}/25-к', '2025-02-01'] for i in range(E.MASOVYI + 1)]
+            with open(os.path.join(d, 'v.tsv'), 'w', encoding='utf-8') as f:
+                f.write(tsv([cols] + [r + ['Суд', 'Суддя', 'Ухвала', 'u'] for r in rows]))
+            os.makedirs(os.path.join(d, 't'))
+            teksty = {'1': 'провадження № 12024000000001589', '2': 'ЄРДР № 12024000000001589',
+                      '3': 'провадження № 42023000000000249; у провадженні № 423023000000000249 (описка)'}
+            teksty.update({str(10 + i): f'провадження № {masovyi}' for i in range(E.MASOVYI + 1)})
+            for i, t in teksty.items():
+                with open(os.path.join(d, 't', i + '.txt'), 'w', encoding='utf-8') as f:
+                    f.write(t)
+
+            def zapusk(*dod):
+                r = subprocess.run([sys.executable, '-I', SCRIPT, 'erdr', '--in', 'v.tsv', '--dir', 't', '--out', 'e.tsv',
+                                    *dod], cwd=d, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                with open(os.path.join(d, 'e.tsv'), encoding='utf-8') as f:
+                    return list(csv.DictReader(f, delimiter='\t'))
+
+            e = zapusk()
+            po = {x['erdr']: x for x in e}
+            self.assertEqual(po['12024000000001589']['sprav'], '1')          # дві форми номера — одна справа
+            self.assertEqual(po['12024000000001589']['masovyi'], '0')
+            self.assertEqual(po[masovyi]['sprav'], str(E.MASOVYI + 1))
+            self.assertEqual(po[masovyi]['masovyi'], '1')
+            self.assertEqual(e[-1]['erdr'], masovyi)                           # масовий — після решти
+            with open(os.path.join(d, 'e.opysky.tsv'), encoding='utf-8') as f:
+                o = list(csv.DictReader(f, delimiter='\t'))
+            self.assertEqual([(x['nomer_u_teksti'], x['imovirnyi'], x['imovirnyi_z']) for x in o],
+                             [('423023000000000249', '42023000000000249', 'dokument')])
+            e = zapusk('--maks-sprav', str(E.MASOVYI))
+            self.assertNotIn(masovyi, {x['erdr'] for x in e})
+            with open(os.path.join(d, 'e.tsv.pidsumok.json'), encoding='utf-8') as f:
+                p = json.load(f)
+            self.assertEqual(p['prybrano_maks_sprav'], {masovyi: E.MASOVYI + 1})
+            self.assertEqual(p['opysky_z_imovirnym'], 1)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class Fix411Tests(unittest.TestCase):
     def test_html_to_text(self):
         raw = ('<html><head><style>BODY { mso-paper-source: 0; }</style><script>function OnLoad(){}</script></head>'

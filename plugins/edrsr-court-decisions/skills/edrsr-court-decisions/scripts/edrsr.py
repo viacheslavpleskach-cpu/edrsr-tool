@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.1.4 (14.12.2026): номер набору нового року на сайті ДСА — з каталогу ДСА, а якщо
+Автор: В'ячеслав Плескач. Версія 4.1.5 (19.12.2026): erdr — справи рахуються за ключем справи («752/16875/24» і
+«752/16875/24-к» — одна справа); номери, що об'єднують понад 10 справ вибірки (масові провадження), позначаються
+колонкою masovyi і йдуть у виводі після решти, --maks-sprav N прибирає з виводу номери з понад N справ; описки на одну
+цифру (16 чи 18 цифр) отримують імовірний 17-значний номер з того самого документа чи справи (колонки imovirnyi,
+imovirnyi_z в <out>.opysky.tsv; до зв'язків не включаються) — за пілотом покажчика ЄРДР 19.12.2026. Версія 4.1.4 (14.12.2026): номер набору нового року на сайті ДСА — з каталогу ДСА, а якщо
 каталог не відповів чи набору там немає — з назви набору на data.gov.ua («…-za-2027-rik_<N>»; каталог без заголовка
 Referer відповідає «error code: lmlkhg»); архів порталу — найновіший zip-ресурс року за last_modified, а не перший у
 переліку; VERSION = 4.1.4 (у 4.1.3 лишалося 4.1.2). Версія 4.1.3 (13.12.2026): номер справи в --case (meta, all, nove) шукається з усіма
@@ -103,7 +107,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.1.4'
+VERSION = '4.1.5'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -2018,17 +2022,45 @@ ERDR_RE = re.compile(r'(?<!\d)([1-9])\s?(20[1-3]\d)\s?(\d{4})\s?(\d{4})\s?(\d{4}
 
 OPYSKA_RE = re.compile(r'(?:ЄРДР|розслідувань|провадженн\w*)[^.\d]{0,40}?№\s*(\d{14,19})(?!\d)')
 
+# 4.1.5: номер, що об'єднує понад стільки справ вибірки, — «масове провадження» (за пілотом 19.12.2026: у Печерському
+# районному суді м. Києва за 2025 р. один номер — 2 438 справ); у виводі такі номери йдуть після решти.
+MASOVYI = 10
+
 
 def erdr_nomery(tekst):
     return list(dict.fromkeys(''.join(m.groups()) for m in ERDR_RE.finditer(tekst or '')))
 
 
+def odna_tsyfra(opyska, nomer):
+    """4.1.5: True, якщо описка відрізняється від 17-значного номера однією пропущеною (16 цифр) чи зайвою (18 цифр)
+    цифрою. Заміну цифри так не розпізнати — така описка лишається без імовірного номера."""
+    a, b = (opyska, nomer) if len(opyska) < len(nomer) else (nomer, opyska)
+    if len(b) - len(a) != 1:
+        return False
+    return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+
+
+def imovirnyi_nomer(opyska, u_dokumenti, u_spravi):
+    """4.1.5: імовірний 17-значний номер для описки — спершу серед номерів того самого документа, потім тієї самої
+    справи (вибірки); лише якщо кандидат один. Повертає (номер, 'dokument'|'sprava'|'kilka'|'')."""
+    for nomery, dz in ((u_dokumenti, 'dokument'), (u_spravi, 'sprava')):
+        k = sorted({n for n in nomery if odna_tsyfra(opyska, n)})
+        if len(k) == 1:
+            return k[0], dz
+        if len(k) > 1:
+            return '', 'kilka'
+    return '', ''
+
+
 def cmd_erdr(a):
     """Номери ЄРДР у текстах вибірки (texts) і пов'язані провадження: справи, у текстах яких той самий номер.
-    З --nomer — лише документи з цими номерами."""
+    З --nomer — лише документи з цими номерами. 4.1.5: справи рахуються за ключем справи (case_key: «752/16875/24» і
+    «752/16875/24-к» — одна справа); масові номери (понад MASOVYI справ) позначаються й ідуть після решти,
+    --maks-sprav N прибирає з виводу номери, що об'єднують понад N справ; описки на одну цифру отримують імовірний номер
+    з того самого документа чи справи (лише в <out>.opysky.tsv, до зв'язків не включаються)."""
     rows = read_tsv(a.inp)
     shukani = {re.sub(r'\D', '', n) for n in (a.nomer or '').split(',') if n.strip()}
-    za_doc, bez, opysky = {}, 0, []
+    za_doc, bez, opysky, vsi_za_doc = {}, 0, [], {}
     for r in rows:
         f = os.path.join(a.dir, r['doc_id'] + '.txt')
         if not os.path.exists(f):
@@ -2036,46 +2068,77 @@ def cmd_erdr(a):
             continue
         tekst = open(f, encoding='utf-8', errors='replace').read()
         ns = erdr_nomery(tekst)
+        vsi_za_doc[r['doc_id']] = ns
         for o in dict.fromkeys(OPYSKA_RE.findall(tekst)):
             if len(o) != 17 or o not in ns:
-                opysky.append((r['doc_id'], r['cause_num'], o, len(o), r['web_url']))
+                opysky.append((r, o))
         if shukani:
             ns = [n for n in ns if n in shukani]
         if ns:
             za_doc[r['doc_id']] = ns
+    po_spravi = {}                                   # 4.1.5: номери справи — для імовірних номерів описок
+    for r in rows:
+        po_spravi.setdefault(case_key(r['cause_num']), set()).update(vsi_za_doc.get(r['doc_id'], []))
     po_nomeru = {}
     for r in rows:
         for n in za_doc.get(r['doc_id'], []):
             po_nomeru.setdefault(n, []).append(r)
+
+    def spravy(rs):                                  # 4.1.5: справа = ключ; показується перше написання номера
+        s = {}
+        for r in sorted(rs, key=lambda r: (r['adjudication_date'], r['doc_id'])):
+            s.setdefault(case_key(r['cause_num']), r['cause_num'])
+        return sorted(s.values())
+
+    spr_n = {n: spravy(rs) for n, rs in po_nomeru.items()}
+    prybrano = {}
+    if a.maks_sprav:
+        prybrano = {n: len(s) for n, s in spr_n.items() if len(s) > a.maks_sprav}
+        for n in prybrano:
+            del po_nomeru[n], spr_n[n]
     with open(a.out, 'w', encoding='utf-8', newline='') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n')
-        w.writerow(['erdr', 'sprav', 'dokumentiv', 'spravy', 'doc_id', 'cause_num', 'adjudication_date', 'court_name',
-                    'judge', 'judgment_form', 'web_url'])
-        for n, rs in sorted(po_nomeru.items(), key=lambda x: (-len({r['cause_num'] for r in x[1]}), x[0])):
-            spr = sorted({r['cause_num'] for r in rs})
+        w.writerow(['erdr', 'sprav', 'dokumentiv', 'masovyi', 'spravy', 'doc_id', 'cause_num', 'adjudication_date',
+                    'court_name', 'judge', 'judgment_form', 'web_url'])
+        for n, rs in sorted(po_nomeru.items(), key=lambda x: (len(spr_n[x[0]]) > MASOVYI, -len(spr_n[x[0]]), x[0])):
+            spr = spr_n[n]
             for r in sorted(rs, key=lambda r: (r['adjudication_date'], r['doc_id'])):
-                w.writerow([n, len(spr), len(rs), '; '.join(spr), r['doc_id'], r['cause_num'], r['adjudication_date'],
-                            r['court_name'], r['judge'], r['judgment_form'], r['web_url']])
-    povjazani = {n: sorted({r['cause_num'] for r in rs}) for n, rs in po_nomeru.items()}
-    kilka = {n: s for n, s in povjazani.items() if len(s) > 1}
-    log(f'Документів із номером ЄРДР: {len(za_doc)} з {len(rows)}; різних номерів: {len(po_nomeru)}; '
-        f'номерів, спільних для кількох справ: {len(kilka)} → {a.out}')
-    for n, s in sorted(kilka.items(), key=lambda x: -len(x[1]))[:15]:
+                w.writerow([n, len(spr), len(rs), 1 if len(spr) > MASOVYI else 0, '; '.join(spr), r['doc_id'],
+                            r['cause_num'], r['adjudication_date'], r['court_name'], r['judge'], r['judgment_form'],
+                            r['web_url']])
+    kilka = {n: s for n, s in spr_n.items() if len(s) > 1}
+    masovi = {n: s for n, s in kilka.items() if len(s) > MASOVYI}
+    log(f'Документів із номером ЄРДР: {len(za_doc)} з {len(rows)}; різних номерів: {len(spr_n) + len(prybrano)}; '
+        f'номерів, спільних для кількох справ: {len(kilka) + len(prybrano)} → {a.out}')
+    for n, s in sorted(((n, s) for n, s in kilka.items() if n not in masovi), key=lambda x: -len(x[1]))[:15]:
         log(f'  {n}: {len(s)} справ — {", ".join(s[:8])}{" …" if len(s) > 8 else ""}')
+    if masovi:
+        naib = sorted(masovi.items(), key=lambda x: -len(x[1]))[:5]
+        log(f'  масові провадження (понад {MASOVYI} справ): {len(masovi)} номерів, у виводі — після решти '
+            f'(колонка masovyi); найбільші: ' + ', '.join(f'{n} ({len(s)})' for n, s in naib))
+    if prybrano:
+        uvaga(f'--maks-sprav {a.maks_sprav}: з виводу прибрано {len(prybrano)} номерів, що об\'єднують більше справ '
+              f'(найбільший — {max(prybrano.values())} справ)')
+    z_imovirnym = 0
     if opysky:
         fo = re.sub(r'\.tsv$', '', a.out) + '.opysky.tsv'
         with open(fo, 'w', encoding='utf-8', newline='') as f:
             w = csv.writer(f, delimiter='\t', lineterminator='\n')
-            w.writerow(['doc_id', 'cause_num', 'nomer_u_teksti', 'tsyfr', 'web_url'])
-            w.writerows(opysky)
+            w.writerow(['doc_id', 'cause_num', 'nomer_u_teksti', 'tsyfr', 'imovirnyi', 'imovirnyi_z', 'web_url'])
+            for r, o in opysky:
+                im, dz = imovirnyi_nomer(o, vsi_za_doc.get(r['doc_id'], []), po_spravi.get(case_key(r['cause_num']), ()))
+                z_imovirnym += bool(im)
+                w.writerow([r['doc_id'], r['cause_num'], o, len(o), im, dz, r['web_url']])
         uvaga(f'{len(opysky)} номерів після «провадження №» не мають формату ЄРДР (17 цифр) — імовірні описки в текстах, '
-              f'до зв\'язків не включено; перелік → {fo}')
+              f'до зв\'язків не включено; для {z_imovirnym} з них знайдено імовірний номер (одна цифра пропущена чи '
+              f'зайва; той самий документ чи справа) — колонка imovirnyi, перевіряти за текстом; перелік → {fo}')
     if bez:
         uvaga(f'для {bez} документів немає тексту в {a.dir} (не завантажено або вилучено) — не перевірено')
     uvaga('пов\'язані провадження знайдено лише в межах вибірки (--in); справи інших судів чи періодів — окремою '
           'вибіркою (meta) і texts')
     write_pidsumok(a.out, 'erdr', [], dokumentiv=len(rows), z_nomerom=len(za_doc), bez_tekstu=bez,
-                   nomeriv=len(po_nomeru), spilni=kilka, opysky=len(opysky))
+                   nomeriv=len(spr_n) + len(prybrano), spilni=kilka, masovykh=len(masovi), prybrano_maks_sprav=prybrano,
+                   opysky=len(opysky), opysky_z_imovirnym=z_imovirnym)
     return a.out
 
 
@@ -2141,6 +2204,9 @@ def main():
     er = sp.add_parser('erdr', help="номери ЄРДР у текстах і пов'язані провадження")
     er.add_argument('--in', dest='inp', required=True); er.add_argument('--dir', required=True)
     er.add_argument('--nomer', help='лише ці номери ЄРДР, через кому'); er.add_argument('--out', required=True)
+    er.add_argument('--maks-sprav', type=int, default=0,
+                    help=f'не виводити номери, що об\'єднують понад N справ (масові провадження; типово — усі; '
+                         f'понад {MASOVYI} справ позначаються в колонці masovyi)')
     nv = sp.add_parser('nove', help='документи, оприлюднені за останні N днів (моніторинг)'); common_src(nv)
     nv.add_argument('--dniv', type=int, default=7, help='за скільки днів (типово 7)')
     nv.add_argument('--case'); nv.add_argument('--court'); nv.add_argument('--court-name'); nv.add_argument('--judge')
