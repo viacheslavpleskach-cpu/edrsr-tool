@@ -39,6 +39,25 @@ class RozbirTests(unittest.TestCase):
         self.assertEqual(X.rozbir(t)[0], {'12025000000000001': 'rezoliutyvna'})
 
 
+class Povtor404Tests(unittest.TestCase):
+    """1.1.0: файли, яких немає на сервері (404, tekst -2), щоденний дорахунок не повторює — лише в день повтору."""
+    def test_potribni_zminy(self):
+        rows = [doc(1, 'a', '2025-01-01'), doc(2, 'b', '2025-01-01'), doc(3, 'c', '2025-01-01'),
+                doc(4, 'd', '2025-01-01'), doc(5, 'e', '2025-01-01', status='0')]
+        vidomi = {'1': ('1', 1), '2': ('1', 0), '3': ('1', -2), '5': ('1', 1)}   # 4 — новий, 5 — вилучено
+        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, False)], ['2', '4', '5'])
+        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, True)], ['2', '3', '4', '5'])
+
+    def test_404_u_rozbori(self):
+        z = X.Zbir(1)
+        z.tekst = lambda url: (None, 'HTTP 404') if url.endswith('/1.rtf') else (None, 'timed out')
+        res = z.obrobyty([doc(1, 'a', '2025-01-01'), doc(2, 'b', '2025-01-01')])
+        self.assertEqual(res['1'][0], -2)
+        self.assertEqual(res['2'][0], 0)
+        _, _, dok = X.ryadky([doc(1, 'a', '2025-01-01')], res)
+        self.assertEqual(dok[0][6], -2)
+
+
 class IndeksTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix='erdr_ix_')
@@ -80,6 +99,7 @@ class IndeksTests(unittest.TestCase):
         self.perevir()
         self.assertEqual(ch['kilkist']['2025']['dokumentiv'], 3)
         self.assertEqual(ch['kilkist']['2025']['vylucheno'], 2)
+        self.assertEqual(ch['kilkist']['2025']['nemaie_failu'], 0)
         # локальна публікація і пошук через edrsr.py
         vyd = os.path.join(self.d, 'vyd')
         X.cmd_publikuj(types.SimpleNamespace(dir=self.ix, repo='test/test', zalyshyty=2, lokalno=vyd, lantsiuh='2026'))

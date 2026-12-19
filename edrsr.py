@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.2.0 (19.12.2026): erdr без --in — пошук у покажчику ЄРДР (erdr_indeks.py; релізи e-…
+Автор: В'ячеслав Плескач. Версія 4.2.1 (19.12.2026): erdr без --in — попередження про документи покажчика без тексту
+(файлу немає на сервері реєстру — 404, і не завантажені). Версія 4.2.0 (19.12.2026): erdr без --in — пошук у покажчику ЄРДР (erdr_indeks.py; релізи e-…
 у edrsr-indeks, опис — erdr_meta.json; EDRSR_ERDR — інша адреса чи локальна тека): --nomer (номери ЄРДР) і --case
 (номери ЄРДР у документах справи → усі пов'язані документи); колонка pozytsiia (частина тексту першого входження);
 описки на одну цифру, що можуть бути шуканим номером, — окремо в <out>.imovirni.tsv; покажчик охоплює лише суди,
@@ -111,7 +112,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.2.0'
+VERSION = '4.2.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -2256,6 +2257,11 @@ def cmd_erdr_ix(a):
     if vik > ERDR_STARYI_H * 3600:
         uvaga(f"покажчик ЄРДР зібрано {meta['zibrano'].replace('T', ' ')} — понад 3 доби тому; новіші рішення не охоплено")
     sudy = '; '.join(f'{v} ({k})' for k, v in meta['sudy'].items())
+    k_ = meta.get('kilkist', {}).values()                      # 4.2.1: документи без тексту — у звіт
+    bez_failu, ne_zav = sum(x.get('nemaie_failu', 0) for x in k_), sum(x.get('ne_zavantazheno', 0) for x in k_)
+    if bez_failu or ne_zav:
+        uvaga(f'у покажчику ЄРДР немає документів, тексту яких немає на сервері реєстру (404): {bez_failu}, і тих, що '
+              f'не завантажилися (повтор — під час дорахунку): {ne_zav}; їхні номери ЄРДР не охоплено')
     uvaga(f"покажчик ЄРДР охоплює лише суди: {sudy}; {meta['vyd']}; ухвалені {meta['roky'][0]}–{meta['roky'][-1]} рр.; "
           f"лише документи з текстом (вилучені з доступу — ні); збірка {meta['zibrano'].replace('T', ' ')} "
           f"(реліз {meta['tag']}). Справи інших судів — вибіркою meta, texts і erdr --in")

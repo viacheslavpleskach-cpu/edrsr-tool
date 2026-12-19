@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.0.0 (19.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.1.0 (19.12.2026): документ, на файл якого сервер текстів відповідає 404 (файлу немає),
+отримує tekst = -2 і щоденний дорахунок його не повторює — лише щонеділі (і з --povtoryty-404); кількість таких документів —
+nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–2019 — 6 551 документ 2019 р., повторно оприлюднені
+17.02.2023). Версія 1.0.0 (19.12.2026).
 
 Навіщо. Номери ЄРДР у текстах ЄДРСР не знеособлені, але в метаданих їх немає, а `edrsr.py erdr` знаходить зв'язки лише
 в межах однієї вибірки з уже завантаженими текстами. Покажчик зберігає пари «номер ЄРДР — документ» для обраних судів і
@@ -17,7 +20,8 @@
   opysky_РРРР.parquet  — числа після «провадження №» іншої довжини, ніж 17 цифр (імовірні описки): nomer + ті самі
                          колонки документа; edrsr.py зіставляє їх з номером запиту (одна цифра пропущена чи зайва);
   dok_РРРР.parquet     — облік документів: doc_id, k, court_code, adjudication_date, date_publ, status, tekst
-                         (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу чи немає посилання),
+                         (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу чи немає посилання,
+                         -2 — на сервері текстів файлу немає (404; з 1.1.0)),
                          nomeriv;
   erdr.json            — опис: суди, роки, кількість, джерело метаданих, файли з sha256.
 Тексти в покажчик не потрапляють (читаються й одразу відкидаються).
@@ -42,7 +46,7 @@ import argparse, csv, glob, hashlib, importlib.util, json, os, re, shutil, subpr
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -50,6 +54,7 @@ VID = 2018
 PREF = 'e'
 META = 'erdr_meta.json'
 MAKS_429 = 50
+POVTOR_404_DEN = 6          # 1.1.0: документи з tekst = -2 (404) дорахунок повторює лише в цей день тижня (6 — неділя)
 
 
 def load_edrsr():
@@ -174,14 +179,14 @@ class Zbir:
         def one(r):
             tx, err = self.tekst(r['doc_url'])
             if tx is None:
-                return r['doc_id'], (0, {}, []), err
+                return r['doc_id'], (-2 if err == 'HTTP 404' else 0, {}, []), err
             nomery, opysky = rozbir(tx)
             return r['doc_id'], (1, nomery, opysky), ''
         with ThreadPoolExecutor(self.threads) as ex:
             for doc_id, v, err in ex.map(one, todo):
                 res[doc_id] = v
                 n += 1
-                pom += v[0] == 0
+                pom += v[0] in (0, -2)
                 if n % 2000 == 0 or n == len(todo):
                     dt_ = time.time() - t
                     log(f'  {n}/{len(todo)} за {dt_:.0f} с ({n / max(dt_, 1):.1f} док/с), помилок {pom}, 429/503: {self.blok}')
@@ -300,11 +305,11 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
         rik = int(re.search(r'dok_(\d{4})', p).group(1))
         roky.append(rik)
         d = con.execute(f"SELECT count(*), count(*) FILTER (WHERE tekst = 1), count(*) FILTER (WHERE tekst = 0), "
-                        f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0) "
-                        f"FROM read_parquet('{p}')").fetchone()
+                        f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0), "
+                        f"count(*) FILTER (WHERE tekst = -2) FROM read_parquet('{p}')").fetchone()
         pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
-        kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], vylucheno=d[3], z_nomerom=d[4],
-                              par=pr[0], nomeriv=pr[1])
+        kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], nemaie_failu=d[5],
+                              vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1])
     imena = {}
     for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
         rik = re.search(r'dok_(\d{4})', p).group(1)
@@ -350,6 +355,17 @@ def cmd_zbir(a):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def potribni_zminy(rows, vidomi, povtor_404):
+    """Документи для дорахунку: нові, зі зміненим status, не завантажені минулого разу (tekst 0); файли з 404 (tekst -2)
+    — лише коли povtor_404. vidomi: doc_id → (status, tekst)."""
+    zminy = []
+    for r in rows:
+        v = vidomi.get(r['doc_id'])
+        if v is None or v[0] != r['status'] or v[1] == 0 or (v[1] == -2 and povtor_404):
+            zminy.append(r)
+    return zminy
+
+
 def cmd_dorakhunok(a):
     duckdb = E.need('duckdb')
     out = os.path.abspath(a.out)
@@ -366,11 +382,10 @@ def cmd_dorakhunok(a):
         for p in glob.glob(os.path.join(out, 'dok_*.parquet')):
             for doc_id, status, tekst in con.execute(f"SELECT doc_id, status, tekst FROM read_parquet('{p}')").fetchall():
                 vidomi[str(doc_id)] = (str(status) if status is not None else '', tekst)
-        zminy = []
-        for r in rows:
-            v = vidomi.get(r['doc_id'])
-            if v is None or v[0] != r['status'] or v[1] == 0:
-                zminy.append(r)                  # новий, змінено status, або минулого разу не завантажився
+        povtor_404 = a.povtoryty_404 or E.kyiv_now().weekday() == POVTOR_404_DEN
+        zminy = potribni_zminy(rows, vidomi, povtor_404)
+        log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v[1] == -2)} — '
+            + ('повторюються сьогодні' if povtor_404 else 'сьогодні не повторюються (щонеділі або --povtoryty-404)'))
         if a.limit:
             zminy = zminy[:a.limit]
         nomeriv_rokiv = sorted({rik_doc(r) for r in zminy})
@@ -425,7 +440,8 @@ def cmd_perevir(a):
                 pomylky.append(f'{rik}: {nazva} — {v}')
         k = ch['kilkist'][str(rik)]
         log(f"  {rik}: документів {k['dokumentiv']}, з текстом {k['z_tekstom']}, з номером {k['z_nomerom']}, "
-            f"не завантажено {k['ne_zavantazheno']}, вилучено {k['vylucheno']}, пар {k['par']}, номерів {k['nomeriv']}")
+            f"не завантажено {k['ne_zavantazheno']}, файлу немає (404) {k.get('nemaie_failu', 0)}, вилучено {k['vylucheno']}, "
+            f"пар {k['par']}, номерів {k['nomeriv']}")
     if a.sha:
         for n, info in ch['files'].items():
             if sha256(os.path.join(d, n)) != info['sha256']:
@@ -544,6 +560,8 @@ def main():
         p.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
     for p in (z, dr):
         p.add_argument('--limit', type=int, help='лише перші N документів (перевірка)')
+    dr.add_argument('--povtoryty-404', action='store_true', help='повторити й документи без файла на сервері (404), '
+                    'не чекаючи неділі')
     p = sp.add_parser('perevir')
     p.add_argument('--dir', required=True)
     p.add_argument('--sha', action='store_true')
