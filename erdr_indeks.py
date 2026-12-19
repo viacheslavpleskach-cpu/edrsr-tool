@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.1.0 (19.12.2026): документ, на файл якого сервер текстів відповідає 404 (файлу немає),
+Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026): поле perevireno в erdr_meta.json — час останнього успішного
+збору чи дорахування, також без змін (команда vidmitka); підсумок причин помилок завантаження текстів у журналі (404 —
+теж серед причин). Версія 1.1.0 (19.12.2026): документ, на файл якого сервер текстів відповідає 404 (файлу немає),
 отримує tekst = -2 і щоденний дорахунок його не повторює — лише щонеділі (і з --povtoryty-404); кількість таких документів —
 nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–2019 — 6 551 документ 2019 р., повторно оприлюднені
 17.02.2023). Версія 1.0.0 (19.12.2026).
@@ -33,6 +35,11 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
              доступу, повтор невдалих завантажень); роки, яких ще немає (новий рік), — повністю
   perevir    --dir ТЕКА [--sha]
   publikuj   --dir ТЕКА --repo ВЛАСНИК/РЕПО [--zalyshyty 2] [--lokalno ТЕКА] [--lantsiuh 'РОКИ;РОКИ']
+  vidmitka   --repo ВЛАСНИК/РЕПО [--lokalno ТЕКА] — дорахування без змін: лише поле perevireno в erdr_meta.json
+             (реліз не публікується), щоб було видно, що дорахування працює («Сторож Judex», крок 2а д))
+Поля erdr_meta.json: tag, zibrano (час збірки релізу за Києвом), perevireno (з 1.2.0: час останнього успішного збору чи
+дорахування за Києвом, також коли змін немає), roky, lantsiuh, kilkist по роках (dokumentiv, z_tekstom,
+ne_zavantazheno, nemaie_failu (з 1.1.0), vylucheno, z_nomerom, par, nomeriv), files.
 Токен для publikuj — GH_TOKEN або GITHUB_TOKEN (Contents: Read and write лише для репозиторію індексу).
 Навантаження на od.reyestr.court.gov.ua: власний User-Agent, 16 потоків (≈20 док/с, пілот 19.12.2026 — без 429/503);
 після 50 відповідей 429/503 збір зупиняється без публікації (код 3) — частковий рік не публікується.
@@ -42,11 +49,11 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   python3 -I erdr_indeks.py perevir --dir ix_erdr --sha
   python3 -I erdr_indeks.py publikuj --dir ix_erdr --lokalno /tmp/vyd
 """
-import argparse, csv, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -174,6 +181,8 @@ class Zbir:
         """→ {doc_id: (tekst 1/0, nomery {n: pozytsiia}, opysky [..])} для документів зі status≠0 і посиланням."""
         todo = [r for r in rows if r.get('status') != '0' and r.get('doc_url')]
         res, t, n, pom = {}, time.time(), 0, 0
+        prychyny = collections.Counter()
+        koly = {}                                         # причина → (перша, остання) секунда від початку
         log(f'Тексти: {len(todo)} документів, {self.threads} потоків')
 
         def one(r):
@@ -187,9 +196,18 @@ class Zbir:
                 res[doc_id] = v
                 n += 1
                 pom += v[0] in (0, -2)
+                if v[0] in (0, -2):
+                    pr = err or 'невідомо'
+                    prychyny[pr] += 1
+                    s_ = round(time.time() - t)
+                    koly[pr] = (koly.get(pr, (s_, s_))[0], s_)
                 if n % 2000 == 0 or n == len(todo):
                     dt_ = time.time() - t
                     log(f'  {n}/{len(todo)} за {dt_:.0f} с ({n / max(dt_, 1):.1f} док/с), помилок {pom}, 429/503: {self.blok}')
+        if prychyny:
+            log('Причини помилок (кількість; з якої до якої секунди від початку): ' + '; '.join(
+                f'{pr} — {k} ({koly[pr][0]}–{koly[pr][1]} с)' for pr, k in prychyny.most_common(5))
+                + (f'; інших причин — {len(prychyny) - 5}' if len(prychyny) > 5 else ''))
         if self.stop.is_set():
             log(f'ЗУПИНЕНО: od.reyestr.court.gov.ua відповів 429/503 {self.blok} разів — збір перервано, нічого не '
                 f'публікується (повторити пізніше; потоків не збільшувати)')
@@ -490,7 +508,8 @@ def cmd_publikuj(a):
     ch = json.load(open(os.path.join(d, 'erdr.json'), encoding='utf-8'))
     names = sorted(ch['files']) + ['erdr.json']
     tag = f"{PREF}-{ch['zibrano'].replace('-', '').replace('T', '-').replace(':', '')}"
-    meta = {'format': FORMAT, 'repo': a.repo, 'tag': tag, 'zibrano': ch['zibrano'], 'sudy': ch['sudy'],
+    meta = {'format': FORMAT, 'repo': a.repo, 'tag': tag, 'zibrano': ch['zibrano'], 'perevireno': ch['zibrano'],
+            'sudy': ch['sudy'],
             'vyd': ch['vyd'], 'roky': ch['roky'], 'kilkist': ch['kilkist'], 'lantsiuh': a.lantsiuh or '',
             'files': {**ch['files'], 'erdr.json': {'bytes': os.path.getsize(os.path.join(d, 'erdr.json')),
                                                     'sha256': sha256(os.path.join(d, 'erdr.json'))}}}
@@ -545,6 +564,30 @@ def cmd_publikuj(a):
     log(f'Опубліковано: {a.repo} реліз {tag}, {len(names)} файлів; {META} оновлено')
 
 
+def cmd_vidmitka(a):
+    """Дорахування без змін: оновити лише perevireno в erdr_meta.json (реліз і решта полів — без змін)."""
+    import base64
+    teper = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
+    if a.lokalno:
+        f = os.path.join(os.path.abspath(a.lokalno), META)
+        meta = json.load(open(f, encoding='utf-8'))
+        meta['perevireno'] = teper
+        json.dump(meta, open(f, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        log(f'perevireno = {teper} (локально: {f})')
+        return
+    tok = token()
+    if not tok:
+        sys.exit('Немає GH_TOKEN / GITHUB_TOKEN')
+    cur = api('GET', f'/repos/{a.repo}/contents/{META}', tok)
+    meta = json.loads(base64.b64decode(cur['content']).decode())
+    meta['perevireno'] = teper
+    api('PUT', f'/repos/{a.repo}/contents/{META}', tok, {
+        'message': f'{META}: перевірено {teper} (змін немає)', 'sha': cur['sha'],
+        'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'},
+        'content': base64.b64encode(json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode()})
+    log(f'Змін немає — реліз {meta.get("tag")} лишається; {META}: perevireno = {teper}')
+
+
 def main():
     E.utf8_streams()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -572,8 +615,12 @@ def main():
     u.add_argument('--lokalno')
     u.add_argument('--lantsiuh', default='', help='роки, які ще збиратимуться наступними запусками (напр. 2020-2021;2022-2023): '
                    'поки поле не порожнє, щоденний дорахунок процесу не запускається')
+    v = sp.add_parser('vidmitka', help='дорахування без змін: лише perevireno в erdr_meta.json')
+    v.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
+    v.add_argument('--lokalno', help='тека з erdr_meta.json (тести)')
     a = ap.parse_args()
-    {'zbir': cmd_zbir, 'dorakhunok': cmd_dorakhunok, 'perevir': cmd_perevir, 'publikuj': cmd_publikuj}[a.cmd](a)
+    {'zbir': cmd_zbir, 'dorakhunok': cmd_dorakhunok, 'perevir': cmd_perevir, 'publikuj': cmd_publikuj,
+     'vidmitka': cmd_vidmitka}[a.cmd](a)
 
 
 if __name__ == '__main__':

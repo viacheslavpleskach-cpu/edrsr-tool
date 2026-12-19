@@ -105,6 +105,16 @@ class IndeksTests(unittest.TestCase):
         X.cmd_publikuj(types.SimpleNamespace(dir=self.ix, repo='test/test', zalyshyty=2, lokalno=vyd, lantsiuh='2026'))
         meta = json.load(open(os.path.join(vyd, X.META), encoding='utf-8'))
         self.assertEqual(meta['lantsiuh'], '2026')
+        self.assertEqual(meta['perevireno'], meta['zibrano'])          # 1.2.0: perevireno з публікацією
+        # дорахування без змін: vidmitka оновлює лише perevireno
+        meta_do = dict(meta)
+        meta['perevireno'] = '2000-01-01T00:00'
+        json.dump(meta, open(os.path.join(vyd, X.META), 'w', encoding='utf-8'), ensure_ascii=False)
+        X.cmd_vidmitka(types.SimpleNamespace(repo='test/test', lokalno=vyd))
+        meta2 = json.load(open(os.path.join(vyd, X.META), encoding='utf-8'))
+        self.assertGreater(meta2['perevireno'], '2000-01-01T00:00')
+        self.assertEqual({k: v for k, v in meta2.items() if k != 'perevireno'},
+                         {k: v for k, v in meta_do.items() if k != 'perevireno'})
         env = {**os.environ, 'EDRSR_ERDR': vyd, 'HOME': self.d, 'USERPROFILE': self.d, 'EDRSR_CACHE': os.path.join(self.d, 'kesh')}
 
         def zapyt(*args):
@@ -124,6 +134,25 @@ class IndeksTests(unittest.TestCase):
         self.assertEqual({x['erdr'] for x in q}, {N2, NM})
         q, err = zapyt('--nomer', '99999999999999999')
         self.assertEqual(q, [])
+
+    def test_prychyny_pomylok(self):
+        z = X.Zbir(2)
+        vidpovidi = {'https://x/1.rtf': (None, 'HTTP 502'), 'https://x/2.rtf': (None, 'HTTP 502'),
+                     'https://x/3.rtf': (None, 'timed out'), 'https://x/4.rtf': (TEKSTY['1'], '')}
+        z.tekst = lambda url: vidpovidi[url]
+        rows = [dict(doc(i, f'991/{i}/24', '2024-03-01'), doc_url=f'https://x/{i}.rtf') for i in (1, 2, 3, 4)]
+        zhurnal = []
+        stary_log = X.log
+        X.log = zhurnal.append
+        try:
+            res = z.obrobyty(rows)
+        finally:
+            X.log = stary_log
+        self.assertEqual(sorted(k for k, v in res.items() if v[0] == 0), ['1', '2', '3'])
+        ryadok = [r for r in zhurnal if r.startswith('Причини помилок')]
+        self.assertEqual(len(ryadok), 1)
+        self.assertIn('HTTP 502 — 2', ryadok[0])
+        self.assertIn('timed out — 1', ryadok[0])
 
     def test_imovirni(self):
         rows = [doc(1, '991/1/24', '2024-03-01'), doc(2, '991/2/24', '2024-04-01')]
