@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Перевірка перед push у main, коли той самий репозиторій паралельно змінюють інші чати.
+
+Автор: В'ячеслав Плескач. 19.12.2026. Однаковий файл у sdi-tools і edrsr-tool:
+налаштування репозиторію (де плагін, як записано рядок версії) береться із сусіднього `versiia.py`.
+
+Запуск (з будь-якої теки):
+  python3 -I skil/pered_push.py pochatok     # одразу після clone, до змін: запам'ятати, від якого main почато роботу
+  python3 -I skil/pered_push.py              # перед push (після commit); те саме, що `perevirka`
+  python3 -I skil/pered_push.py --testy      # те саме + офлайн-тести tests/ (unittest)
+
+Що робить `perevirka` (сам нічого не відправляє — push лишається окремою дією з підтвердженням власника):
+  1. Робоча тека чиста (усе закомічено), гілка відстежує origin/main.
+  2. fetch origin main. Якщо main зрушив — rebase своїх комітів на нього (без force).
+     Конфлікти лише в рядках версії (plugin.json, рядок версії в SKILL.md) і в CHANGELOG.md розв'язуються самі:
+     версія — з main, записи журналу — обидва (свій — згори). Будь-який інший конфлікт — rebase скасовується, код 2.
+  3. Файли, змінені і своїми комітами, і в main після початку роботи (база — `pochatok`, без неї — merge-base):
+     якщо після rebase у своїй версії файла немає змін із main (файл скопійовано поверх свіжого main) — код 2,
+     з переліком чужих комітів. Так ловиться тихе перезаписування, якого git конфліктом не покаже.
+  4. Версія: якщо плагін змінено, а main тим часом підняв версію — версія піднімається заново від main
+     тим самим кроком (patch / minor / major), номер у своїх рядках CHANGELOG.md виправляється, останній коміт
+     доповнюється (--amend, лише свій ненадісланий коміт). Потім `versiia.py --perevirka origin/main` і перевірка,
+     що номер нової версії є в журналі рівно в одному записі.
+  5. Автор кожного ненадісланого коміту — В'ячеслав Плескач.
+Коди: 0 — можна push; 1 — виправне (автор, версія, журнал); 2 — зупинитися й показати власнику.
+"""
+import importlib.util
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True  # не лишати __pycache__ у клоні
+SKIL = pathlib.Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("versiia_repo", SKIL / "versiia.py")
+V = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(V)
+KORIN = V.KORIN
+PLUGIN_REL = str(V.PLUGIN.relative_to(KORIN))
+AVTOR = ("В'ячеслав Плескач", "viacheslavpleskach-cpu@users.noreply.github.com")
+BAZA_FAIL = ".git/pered_push_baza"
+ZAHLUSHKA = "@@VERSIIA@@"
+RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
+
+
+class Zupynka(Exception):
+    def __init__(self, kod, tekst):
+        super().__init__(tekst)
+        self.kod = kod
+
+
+def git(*args, check=True, vkhid=None):
+    r = subprocess.run(["git", "-C", str(KORIN), *args], capture_output=True, text=True, input=vkhid)
+    if check and r.returncode != 0:
+        raise Zupynka(2, f"git {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+def pokaz(rev, shliakh):
+    r = subprocess.run(["git", "-C", str(KORIN), "show", f"{rev}:{shliakh}"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def versiia_u(rev):
+    t = pokaz(rev, PLUGIN_REL)
+    return json.loads(t)["version"] if t else None
+
+
+def plahin_zmineno(faily):
+    if hasattr(V, "TEKA"):
+        return [f for f in faily if f.startswith(V.TEKA + "/")]
+    return [f for f in faily if f and not f.startswith(getattr(V, "POZA_PLAHINOM", (".github/",)))]
+
+
+def vyd_versii(f):
+    """Як прибрати номер версії з файла, щоб порівнювати й зливати решту тексту."""
+    if f == PLUGIN_REL:
+        return lambda t: RE_PLUGIN.sub(lambda m: m.group(1) + ZAHLUSHKA + m.group(2), t)
+    if f.endswith("SKILL.md"):
+        return lambda t: V.RIADOK.sub(ZAHLUSHKA, t)
+    return None
+
+
+def zminy(vid, do):
+    return [f for f in git("diff", "--name-only", vid, do).splitlines() if f]
+
+
+def zmineno_po_suti(f, vid, do):
+    a, b = pokaz(vid, f), pokaz(do, f)
+    if a == b:
+        return False
+    norm = vyd_versii(f)
+    if norm and a is not None and b is not None:
+        return norm(a) != norm(b)
+    return True
+
+
+def zlyty(mii, baza, inshyi, union=False):
+    """git merge-file у пам'яті: (текст, чи без конфліктів)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = pathlib.Path(d)
+        for n, t in (("mii", mii), ("baza", baza), ("inshyi", inshyi)):
+            (p / n).write_text(t or "", encoding="utf-8")
+        args = ["git", "merge-file", "-p"] + (["--union"] if union else []) + [str(p / "mii"), str(p / "baza"), str(p / "inshyi")]
+        r = subprocess.run(args, capture_output=True, text=True)
+        return r.stdout, r.returncode == 0
+
+
+def roziaty_konflikt(f):
+    """Розв'язати конфлікт rebase у файлі f, якщо він лише у версії чи журналі. Стадії: 1 — база, 2 — main, 3 — свій коміт."""
+    baza, main, mii = (pokaz(f":{n}", f) for n in (1, 2, 3))
+    if main is None or mii is None:
+        return False
+    if pathlib.PurePosixPath(f).name == "CHANGELOG.md":
+        tekst, _ = zlyty(mii, baza, main, union=True)  # свій запис — перед записами з main
+    else:
+        norm = vyd_versii(f)
+        if not norm:
+            return False
+        tekst, chysto = zlyty(norm(mii), norm(baza or ""), norm(main))
+        if not chysto:
+            return False
+        if f == PLUGIN_REL:
+            v = json.loads(main)["version"]
+            tekst = tekst.replace(ZAHLUSHKA, v, 1)
+        else:
+            m = V.RIADOK.search(main)
+            if not m:
+                return False
+            tekst = tekst.replace(ZAHLUSHKA, m.group(0), 1)
+    (KORIN / f).write_text(tekst, encoding="utf-8")
+    git("add", "--", f)
+    return True
+
+
+def rebase():
+    r = subprocess.run(["git", "-C", str(KORIN), "rebase", "origin/main"], capture_output=True, text=True)
+    while r.returncode != 0:
+        konflikty = [f for f in git("diff", "--name-only", "--diff-filter=U").splitlines() if f]
+        if not konflikty:
+            git("rebase", "--abort", check=False)
+            raise Zupynka(2, "rebase зупинився без конфліктних файлів:\n" + (r.stderr or r.stdout).strip())
+        ne = [f for f in konflikty if not roziaty_konflikt(f)]
+        if ne:
+            git("rebase", "--abort", check=False)
+            raise Zupynka(2, "Конфлікт зі змінами в main (не лише версія чи журнал) — rebase скасовано, нічого не змінено:\n"
+                          + "\n".join(f"  {f}" for f in ne) + "\nПоказати власнику, хто й що змінив: git log origin/main -- <файл>")
+        r = subprocess.run(["git", "-C", str(KORIN), "-c", "core.editor=true", "rebase", "--continue"],
+                           capture_output=True, text=True)
+
+
+def krok_versii(stara, nova):
+    a, b = [tuple(int(x) for x in v.split(".")) for v in (stara, nova)]
+    if a[0] != b[0]:
+        return "major"
+    if a[1] != b[1]:
+        return "minor"
+    return "patch"
+
+
+def svoi_riadky_zhurnalu():
+    riadky = {}
+    for f in zminy("origin/main", "HEAD"):
+        if pathlib.PurePosixPath(f).name == "CHANGELOG.md":
+            d = git("diff", "-U0", "origin/main", "HEAD", "--", f)
+            riadky[f] = [l[1:] for l in d.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    return riadky
+
+
+def zapys_versii(v):
+    return re.compile(r"^- (Плагін " + re.escape(v) + r"\.|\*\*" + re.escape(v) + r"\*\*)", re.M)
+
+
+def pochatok():
+    git("fetch", "-q", "origin", "main")
+    sha = git("rev-parse", "origin/main").strip()
+    (KORIN / BAZA_FAIL).write_text(sha + "\n", encoding="utf-8")
+    print(f"✓ Початок роботи запам'ятовано: main = {sha[:7]}, плагін {versiia_u('origin/main')}")
+
+
+def perevirka(testy=False):
+    if git("status", "--porcelain"):
+        raise Zupynka(1, "У робочій теці є незакомічені зміни — спершу commit.")
+    if git("rev-parse", "--is-shallow-repository").strip() == "true":
+        git("fetch", "-q", "--deepen=300", "origin", "main")
+    git("fetch", "-q", "origin", "main")
+    pochatkova_v = versiia_u("HEAD")
+    zberezhena = KORIN / BAZA_FAIL
+    baza = zberezhena.read_text().strip() if zberezhena.exists() else git("merge-base", "HEAD", "origin/main").strip()
+    if git("cat-file", "-t", baza, check=False).strip() != "commit":
+        raise Zupynka(2, f"Базового коміту {baza[:7]} немає в клоні — запустіть із повнішим клоном (git fetch --unshallow).")
+    if not git("rev-list", "origin/main..HEAD").split():
+        raise Zupynka(1, "Немає ненадісланих комітів — push не потрібен.")
+    bazova_v = versiia_u(baza)
+    main_v = versiia_u("origin/main")
+    chuzhi = git("log", "--format=%h %an: %s", f"{baza}..origin/main").splitlines()
+    if subprocess.run(["git", "-C", str(KORIN), "merge-base", "--is-ancestor", "origin/main", "HEAD"]).returncode != 0:
+        print(f"main зрушив (+{len(git('rev-list', 'HEAD..origin/main').split())} коміт(ів)) — rebase своїх комітів…")
+        rebase()
+    # 3. тихе перезаписування
+    svoi = set(zminy("origin/main", "HEAD"))
+    ikhni = [f for f in zminy(baza, "origin/main") if f in svoi and zmineno_po_suti(f, baza, "origin/main")]
+    vtracheno = []
+    for f in ikhni:
+        if pathlib.PurePosixPath(f).name == "CHANGELOG.md":
+            # записи main мають лишитися в журналі
+            main_t, head_t = pokaz("origin/main", f) or "", pokaz("HEAD", f) or ""
+            if any(l not in head_t for l in main_t.splitlines() if l.startswith("- ")):
+                vtracheno.append(f)
+            continue
+        norm = vyd_versii(f) or (lambda t: t)
+        head_t, baza_t, main_t = pokaz("HEAD", f), pokaz(baza, f), pokaz("origin/main", f)
+        if head_t is None or main_t is None:
+            vtracheno.append(f)
+            continue
+        zlyte, chysto = zlyty(norm(head_t), norm(baza_t or ""), norm(main_t))
+        if not chysto or zlyte != norm(head_t):
+            vtracheno.append(f)
+    if vtracheno:
+        raise Zupynka(2, "У своїй версії цих файлів немає змін, зроблених у main іншими після початку роботи "
+                      "(файл, схоже, скопійовано поверх свіжого main) — push зупинено:\n"
+                      + "\n".join(f"  {f}" for f in vtracheno)
+                      + "\nКоміти main після початку роботи:\n" + "\n".join(f"  {c}" for c in chuzhi))
+    # 4. версія
+    povidomlennia = []
+    if plahin_zmineno(zminy("origin/main", "HEAD")):
+        potochna = versiia_u("HEAD")
+        if potochna == main_v:
+            krok = krok_versii(bazova_v, pochatkova_v) if bazova_v and pochatkova_v and pochatkova_v != bazova_v else "patch"
+            stara_moia = pochatkova_v
+            subprocess.run([sys.executable, "-I", str(SKIL / "versiia.py"), krok], check=True, capture_output=True)
+            nova = versiia_u_robocha()
+            for f, riadky in svoi_riadky_zhurnalu().items():
+                if stara_moia and stara_moia != nova:
+                    t = (KORIN / f).read_text(encoding="utf-8")
+                    for l in riadky:
+                        if stara_moia in l:
+                            t = t.replace(l, l.replace(stara_moia, nova), 1)
+                    (KORIN / f).write_text(t, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "--amend", "--no-edit")
+            povidomlennia.append(f"версію піднято заново від main: {main_v} → {nova} ({krok}; у своєму коміті була {stara_moia})")
+        r = subprocess.run([sys.executable, "-I", str(SKIL / "versiia.py"), "--perevirka", git("rev-parse", "origin/main").strip()],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Zupynka(1, r.stdout.strip() or r.stderr.strip())
+        v = versiia_u("HEAD")
+        zhurnaly = [f for f in git("ls-files").splitlines() if pathlib.PurePosixPath(f).name == "CHANGELOG.md"]
+        zapysy = sum(len(zapys_versii(v).findall((KORIN / f).read_text(encoding="utf-8"))) for f in zhurnaly)
+        if zapysy != 1:
+            raise Zupynka(1, f"Версія {v}: записів у журналі змін — {zapysy}, має бути рівно 1 "
+                          f"(«- Плагін {v}. …» чи «- **{v}** …»).")
+    # 5. автори
+    chuzhi_avtory = [l for l in git("log", "--format=%h|%an|%ae|%s", "origin/main..HEAD").splitlines()
+                     if tuple(l.split("|")[1:3]) != AVTOR]
+    if chuzhi_avtory:
+        raise Zupynka(1, "Коміти з іншим автором (виправити: git commit --amend --no-edit --reset-author після git config у клоні):\n"
+                      + "\n".join(f"  {l}" for l in chuzhi_avtory))
+    if testy and (KORIN / "tests").is_dir():
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=KORIN,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Zupynka(1, "Офлайн-тести не пройшли:\n" + r.stderr[-3000:])
+        povidomlennia.append("офлайн-тести — OK")
+    komity = git("log", "--format=  %h %s", "origin/main..HEAD").rstrip()
+    print("\n".join(f"• {p}" for p in povidomlennia))
+    if chuzhi:
+        print(f"• main після початку роботи змінено іншими ({len(chuzhi)}): " + "; ".join(chuzhi[:5]))
+    print(f"✓ Можна push ({len(komity.splitlines())} коміт(ів) поверх origin/main; плагін {versiia_u('HEAD')}):\n{komity}")
+
+
+def versiia_u_robocha():
+    return json.loads(V.PLUGIN.read_text(encoding="utf-8"))["version"]
+
+
+def main(argv):
+    try:
+        if argv and argv[0] == "pochatok":
+            pochatok()
+        elif not argv or argv[0] in ("perevirka", "--testy"):
+            perevirka(testy="--testy" in argv)
+        else:
+            sys.exit(__doc__)
+    except Zupynka as e:
+        print(("✗ " if e.kod == 1 else "⛔ ") + str(e))
+        sys.exit(e.kod)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
