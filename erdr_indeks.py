@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.2.0 (20.12.2026): поле perevireno в erdr_meta.json — час останнього успішного
+Автор: В'ячеслав Плескач. Версія 1.2.1 (20.12.2026): в erdr.json — коміт збирача, sha256 скриптів і версії залежностей
+(zbirach_git, skrypty_sha256, zalezhnosti; аудит ЄДРСР № 31). Версія 1.2.0 (20.12.2026): поле perevireno в erdr_meta.json — час останнього успішного
 збору чи дорахування, також без змін (команда vidmitka); підсумок причин помилок завантаження текстів у журналі (404 —
 теж серед причин). Версія 1.1.0 (19.12.2026): документ, на файл якого сервер текстів відповідає 404 (файлу немає),
 отримує tekst = -2 і щоденний дорахунок його не повторює — лише щонеділі (і з --povtoryty-404); кількість таких документів —
@@ -53,7 +54,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.2.0'
+VERSION = '1.2.1'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -314,6 +315,28 @@ def sha256(p):
     return h.hexdigest()
 
 
+def pokhodzhennia():
+    """1.2.1 (аудит ЄДРСР № 31): коміт збирача, sha256 скриптів і версії залежностей — в описі релізу."""
+    r = {'zbirach_git': None, 'skrypty_sha256': {}, 'zalezhnosti': {'python': sys.version.split()[0]}}
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        g = subprocess.run(['git', '-C', here, 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=10)
+        if g.returncode == 0:
+            r['zbirach_git'] = g.stdout.strip()
+    except Exception:
+        pass
+    for n in ('erdr_indeks.py', 'edrsr.py'):
+        if os.path.exists(os.path.join(here, n)):
+            r['skrypty_sha256'][n] = sha256(os.path.join(here, n))
+    from importlib import metadata
+    for pak in ('duckdb', 'striprtf', 'openpyxl', 'pypdf'):
+        try:
+            r['zalezhnosti'][pak] = metadata.version(pak)
+        except Exception:
+            pass
+    return r
+
+
 def opys(out, sudy, dzherela, rezhym, zbirky=None):
     """erdr.json: суди, роки, кількість за роками, файли з sha256."""
     duckdb = E.need('duckdb')
@@ -336,7 +359,7 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
     ch = {'format': FORMAT, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'), 'erdr_indeks': VERSION,
           'edrsr': E.VERSION, 'rezhym': rezhym, 'sudy': {k: imena.get(k, '') for k in sudy.split(',')},
           'vyd': 'кримінальні (justice_kind 2)', 'roky': roky, 'kilkist': kilk, 'dzherela_metadanykh': dzherela,
-          'zbirky_rokiv': zbirky or {}}
+          'zbirky_rokiv': zbirky or {}, **pokhodzhennia()}
     ch['files'] = {os.path.basename(p): {'bytes': os.path.getsize(p), 'sha256': sha256(p)}
                    for p in sorted(glob.glob(os.path.join(out, '*.parquet')))}
     json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)

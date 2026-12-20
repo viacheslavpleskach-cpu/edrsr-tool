@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026).
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.0.2 (20.12.2026; аудит ЄДРСР, раунд 1, № 16 і 31): meta.json
+оновлюється з вмісту й SHA одного читання (onovyty_meta) — збій читання, крім підтвердженої відсутності (404),
+перериває оновлення, конфлікт SHA — перечитування й повторне злиття; в описі частини — коміт збирача (zbirach_git)
+і версії залежностей (zalezhnosti).
 
 Індекс — ті самі річні архіви ЄДРСР (сайт ДСА / data.gov.ua), розкладені так, щоб типова вибірка завантажувала
 один-два невеликі файли замість річних архівів по 300–380 МБ. Дві частини:
@@ -31,9 +34,9 @@
   python3 edrsr_indeks.py perevir --dir indeks_arkhiv
   python3 edrsr_indeks.py publikuj --dir indeks_arkhiv --repo viacheslavpleskach-cpu/edrsr-indeks
 """
-import argparse, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -90,7 +93,7 @@ def cmd_build(a):
     con.execute(f"SET memory_limit='{a.memory}'")
     con.execute(f"SET temp_directory='{os.path.join(tmp, '_duckdb')}'")
     con.execute('SET preserve_insertion_order=false')
-    dzherela, kilkist, mezhi = {}, {}, {}
+    dzherela, kilkist, mezhi, ostanni_publ = {}, {}, {}, []
     sjogodni = dt.date.today()
     vid_novi = (sjogodni - dt.timedelta(days=a.novi_dniv)).isoformat()
     for y in roky:
@@ -102,8 +105,10 @@ def cmd_build(a):
                 f"TRY_CAST(doc_id AS BIGINT) AS _id FROM {P}")
         t = time.time()
         con.execute(f"CREATE OR REPLACE TEMP VIEW r AS {base}")
-        n, lo, hi = con.execute('SELECT count(*), min(_id), max(_id) FROM r').fetchone()
+        n, lo, hi, op = con.execute('SELECT count(*), min(_id), max(_id), max(substr(date_publ,1,10)) FROM r').fetchone()
         kilkist[str(y)], mezhi[str(y)] = n, [lo, hi]
+        if op:
+            ostanni_publ.append(op)
         for vyd, part in (('sprava', SHARD_SQL), ('sud', f'(TRY_CAST(court_code AS INT) % {GRUP})')):
             con.execute(f"""COPY (SELECT * EXCLUDE (_id), {part} AS _p FROM r) TO '{tmp}/{vyd}_{y}'
                             (FORMAT parquet, COMPRESSION zstd, PARTITION_BY (_p), OVERWRITE_OR_IGNORE)""")
@@ -139,6 +144,13 @@ def cmd_build(a):
     zlyty('doc', lambda p: f'doc_{int(p):04d}.parquet', 'doc_id', dk)
     dni = sorted({os.path.basename(x)[3:] for y in roky for x in glob.glob(f'{tmp}/novi_{y}/_p=*')})
     zlyty('novi', lambda p: f'novi_{p}.parquet', 'k, doc_id', dni)
+    # 1.0.2 (аудит ЄДРСР № 5, 6): легітимно порожні групи і вікно днів оприлюднення — в описі частини, щоб читач
+    # відрізняв порожню групу від пошкодженого опису, а день без публікацій — від дня, якого немає в даних
+    porozhni = [f'sprava_{p:03d}.parquet' for p in range(SHARDIV) if not os.path.exists(f'{out}/sprava_{p:03d}.parquet')]
+    porozhni += [f'sud_{p:02d}.parquet' for p in range(GRUP) if not os.path.exists(f'{out}/sud_{p:02d}.parquet')]
+    doc_bloky = [int(dk[0]), int(dk[-1])] if dk else None
+    if dk:
+        porozhni += [f'doc_{p:04d}.parquet' for p in range(int(dk[0]), int(dk[-1]) + 1) if str(p) not in dk]
     zv = ','.join(E.sq(f'{tmp}/zv_{y}.parquet') for y in roky)
     con.execute(f"COPY (SELECT * FROM read_parquet([{zv}], union_by_name=true)) TO '{out}/zvedennia_suddi.parquet' (FORMAT parquet, COMPRESSION zstd)")
     d_new, _ = E.year_dir(roky[-1], a.local)
@@ -152,10 +164,33 @@ def cmd_build(a):
     ch = {'format': FORMAT, 'chastyna': a.chastyna, 'roky': roky, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'),
           'zibrano_utc': int(time.time()), 'edrsr_indeks': VERSION, 'edrsr': E.VERSION,
           'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dzherela': dzherela,
-          'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA)}
+          'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA), **pokhodzhennia(),
+          'porozhni': porozhni, 'doc_bloky': doc_bloky, 'novi_vid': vid_novi,
+          'novi_do': min(max(ostanni_publ), sjogodni.isoformat()) if ostanni_publ else None}
     json.dump(ch, open(os.path.join(out, 'chastyna.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     obsiah = sum(f['size'] for f in files.values())
     log(f'Готово: {len(files)} файлів, {obsiah / 2**30:.2f} ГБ, {sum(kilkist.values())} документів за {(time.time() - t0) / 60:.1f} хв → {out}')
+
+
+def pokhodzhennia():
+    """1.0.2 (аудит № 31): з якого коду й залежностей зібрано частину — коміт збирача, sha256 скриптів, версії пакетів."""
+    r = {'zbirach_git': None, 'skrypty_sha256': {}, 'zalezhnosti': {'python': sys.version.split()[0]}}
+    try:
+        g = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=10)
+        if g.returncode == 0:
+            r['zbirach_git'] = g.stdout.strip()
+    except Exception:
+        pass
+    for n in ('edrsr_indeks.py', 'edrsr.py'):
+        if os.path.exists(os.path.join(HERE, n)):
+            r['skrypty_sha256'][n] = sha256(os.path.join(HERE, n))
+    from importlib import metadata
+    for pak in ('duckdb', 'striprtf', 'openpyxl', 'pypdf'):
+        try:
+            r['zalezhnosti'][pak] = metadata.version(pak)
+        except Exception:
+            pass
+    return r
 
 
 # ---------------------------------------------------------------- perevir
@@ -170,6 +205,12 @@ def cmd_perevir(a):
             pomylky.append(f'немає файла {name}')
         elif a.sha and sha256(p) != info['sha256']:
             pomylky.append(f'sha256 не збігається: {name}')
+    if 'porozhni' in ch:                   # 1.0.2: кожна група — або файл, або позначена порожньою (не обидва, не жодне)
+        pr = set(ch['porozhni'])
+        ochik = [f'sprava_{i:03d}.parquet' for i in range(ch['shardiv'])] + [f'sud_{i:02d}.parquet' for i in range(ch['grup'])]
+        for n in ochik:
+            if (n in ch['files']) == (n in pr):
+                pomylky.append(f'група {n}: ' + ('і файл, і позначка порожньої' if n in pr else 'немає ні файла, ні позначки порожньої'))
     con = duckdb.connect()
     for vyd, pat in (('sprava', 'sprava_*.parquet'), ('sud', 'sud_*.parquet'), ('doc', 'doc_*.parquet')):
         F = f"read_parquet('{d}/{pat}')"
@@ -233,6 +274,31 @@ def meta_z_chastynoiu(meta, ch, tag, repo):
     return meta
 
 
+class Konflikt(Exception):
+    """meta.json у main змінився між читанням і записом (HTTP 409/422 — інший SHA)."""
+
+
+def onovyty_meta(chytaty, pysaty, ch, tag, repo, sproby=3):
+    """1.0.2 (аудит ЄДРСР № 16): meta.json оновлюється з вмісту й SHA ОДНОГО читання. chytaty() → (meta, sha);
+    (None, None) — лише за підтвердженої відсутності файла (404); будь-яка інша помилка читання перериває оновлення
+    (раніше запасний шлях gh за збою першого читання писав опис лише з новою частиною, а SHA брав з другого читання —
+    інша частина зникала). За конфлікту SHA — перечитати й повторити злиття (до sproby разів). Інші частини, що були
+    в описі, мають лишитися — інакше запис не виконується."""
+    for sproba in range(1, sproby + 1):
+        meta, sha = chytaty()
+        buly = set((meta or {}).get('chastyny', {}))
+        nova = meta_z_chastynoiu(json.loads(json.dumps(meta)) if meta else None, ch, tag, repo)
+        vtracheno = buly - set(nova['chastyny'])
+        if vtracheno:
+            raise RuntimeError(f'meta.json: після злиття зникли частини {sorted(vtracheno)} — запис скасовано')
+        try:
+            pysaty(nova, sha)
+            return nova
+        except Konflikt as e:
+            log(f'  meta.json змінився під час публікації ({str(e)[:80]}) — перечитую, спроба {sproba}/{sproby}')
+    raise RuntimeError(f'meta.json: конфлікт SHA після {sproby} спроб — опис не оновлено, реліз {tag} уже завантажено')
+
+
 def cmd_publikuj(a):
     d = os.path.abspath(a.dir)
     ch = json.load(open(os.path.join(d, 'chastyna.json'), encoding='utf-8'))
@@ -281,22 +347,27 @@ def cmd_publikuj(a):
         if i % 25 == 0:
             log(f'  завантажено {i}/{len(names)} за {time.time() - t:.0f} с')
     # meta.json у main — лише після того, як усі файли релізу на місці
-    try:
-        cur = api('GET', f'/repos/{repo}/contents/meta.json', tok)
-        import base64
-        meta = json.loads(base64.b64decode(cur['content']))
-        sha = cur['sha']
-    except RuntimeError as e:
-        if 'HTTP 404' not in str(e):
+    def chytaty():
+        try:
+            cur = api('GET', f'/repos/{repo}/contents/meta.json', tok)
+        except RuntimeError as e:
+            if 'HTTP 404' in str(e):
+                return None, None
             raise
-        meta, sha = None, None
-    meta = meta_z_chastynoiu(meta, ch, tag, repo)
-    import base64
-    api('PUT', f'/repos/{repo}/contents/meta.json', tok, {
-        'message': f"meta.json: {ch['chastyna']} {tag}", 'content': base64.b64encode(
-            json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode(),
-        'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'},
-        **({'sha': sha} if sha else {})})
+        return json.loads(base64.b64decode(cur['content'])), cur['sha']
+
+    def pysaty(meta, sha):
+        try:
+            api('PUT', f'/repos/{repo}/contents/meta.json', tok, {
+                'message': f"meta.json: {ch['chastyna']} {tag}", 'content': base64.b64encode(
+                    json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode(),
+                'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'},
+                **({'sha': sha} if sha else {})})
+        except RuntimeError as e:
+            if 'HTTP 409' in str(e) or 'HTTP 422' in str(e):
+                raise Konflikt(str(e))
+            raise
+    onovyty_meta(chytaty, pysaty, ch, tag, repo)
     # старі релізи цієї частини: лишити --zalyshyty (разом із новим)
     rels = [r for r in api('GET', f'/repos/{repo}/releases?per_page=100', tok) if r['tag_name'].startswith(pref + '-')]
     rels.sort(key=lambda r: r['tag_name'], reverse=True)
@@ -342,28 +413,36 @@ def publikuj_gh(d, ch, tag, names, repo, zalyshyty):
     for i in range(0, len(paths), 40):
         gh('release', 'upload', tag, '--repo', repo, *paths[i:i + 40])
         log(f'  завантажено {min(i + 40, len(paths))}/{len(paths)} за {time.time() - t:.0f} с')
-    import base64
-    def put(path, text, msg):
+    kom = {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'}
+
+    def chytaty_fail(path):
+        """→ (текст, sha) або (None, None) лише за підтвердженої відсутності (404); інші збої — виняток."""
         try:
             cur = json.loads(gh('api', f'repos/{repo}/contents/{path}'))
-            sha, old = cur['sha'], base64.b64decode(cur['content']).decode()
-        except RuntimeError:
-            sha, old = None, None
-        if old is not None and path != 'meta.json':
-            return old
-        body = {'message': msg, 'content': base64.b64encode(text.encode()).decode(),
-                'committer': {'name': E.AUTHOR, 'email': 'viacheslavpleskach-cpu@users.noreply.github.com'}}
-        if sha:
-            body['sha'] = sha
-        gh('api', '-X', 'PUT', f'repos/{repo}/contents/{path}', '--input', '-', inp=json.dumps(body))
-        return old
-    put('README.md', README_INDEKS, 'README')
-    try:
-        meta = json.loads(base64.b64decode(json.loads(gh('api', f'repos/{repo}/contents/meta.json'))['content']))
-    except RuntimeError:
-        meta = None
-    meta = meta_z_chastynoiu(meta, ch, tag, repo)
-    put('meta.json', json.dumps(meta, ensure_ascii=False, indent=1), f"meta.json: {ch['chastyna']} {tag}")
+        except RuntimeError as e:
+            if 'HTTP 404' in str(e) or 'Not Found' in str(e):
+                return None, None
+            raise
+        return base64.b64decode(cur['content']).decode(), cur['sha']
+
+    if chytaty_fail('README.md')[0] is None:
+        gh('api', '-X', 'PUT', f'repos/{repo}/contents/README.md', '--input', '-', inp=json.dumps(
+            {'message': 'README', 'content': base64.b64encode(README_INDEKS.encode()).decode(), 'committer': kom}))
+
+    def chytaty():
+        t_, sha = chytaty_fail('meta.json')
+        return (json.loads(t_) if t_ is not None else None), sha
+
+    def pysaty(meta, sha):
+        body = {'message': f"meta.json: {ch['chastyna']} {tag}", 'committer': kom, **({'sha': sha} if sha else {}),
+                'content': base64.b64encode(json.dumps(meta, ensure_ascii=False, indent=1).encode()).decode()}
+        try:
+            gh('api', '-X', 'PUT', f'repos/{repo}/contents/meta.json', '--input', '-', inp=json.dumps(body))
+        except RuntimeError as e:
+            if 'HTTP 409' in str(e) or 'HTTP 422' in str(e):
+                raise Konflikt(str(e))
+            raise
+    onovyty_meta(chytaty, pysaty, ch, tag, repo)
     pref = tag.split('-')[0] + '-'
     tags = sorted((r['tagName'] for r in json.loads(gh('release', 'list', '--repo', repo, '--limit', '200', '--json', 'tagName'))
                    if r['tagName'].startswith(pref)), reverse=True)
