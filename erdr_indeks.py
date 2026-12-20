@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.4.0 (20.12.2026; незалежний аудит ЄДРСР № 18): документ без адреси тексту, не
+Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР № 17): рік у номері — 2012–2039 і не пізніше
+року ухвалення акта (edrsr.py 4.6.0: ERDR_RE, erdr_analiz); числа того самого вигляду з роком 2010–2011 чи пізнішим за
+рік акта йдуть в opysky_РРРР, а не в пари; уже зібрані пари з таким роком edrsr.py 4.6.0 відкидає під час пошуку.
+Версія 1.4.0 (20.12.2026; незалежний аудит ЄДРСР № 18): документ без адреси тексту, не
 вилучений з доступу, — окремий стан tekst = -3 і поле bez_adresy в erdr.json (раніше разом із вилученими — -1, і
 категорія «вилучено» була завищена); старі релізи — до наступного дорахунку зміненого документа чи повної збірки.
 Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР № 9 і 10): у dok_РРРР — відбиток метаданих
@@ -66,7 +69,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.4.0'
+VERSION = '1.5.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -135,8 +138,9 @@ def pozytsiia(tekst, poz, m=None, rz=None):
     return 'shapka' if v < 0.15 else ('rezoliutyvna' if v > 0.85 else 'motyvuvalna')
 
 
-def rozbir(tekst):
-    """Номери ЄРДР (перше входження і частина тексту) та описки одного тексту."""
+def rozbir(tekst, data_akta=None):
+    """Номери ЄРДР (перше входження і частина тексту) та описки одного тексту. 1.5.0 (№ 17): номер із роком, пізнішим
+    за рік ухвалення акта, — до описок, а не до пар."""
     m = MOTYV_RE.search(tekst)
     rz = None
     for x in REZ_RE.finditer(tekst):
@@ -145,8 +149,10 @@ def rozbir(tekst):
     pershe = {}
     for x in E.ERDR_RE.finditer(tekst):
         pershe.setdefault(''.join(x.groups()), x.start())
-    nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items()}
-    opysky = [o for o in dict.fromkeys(E.OPYSKA_RE.findall(tekst)) if len(o) != 17 or o not in nomery]
+    rik = E._rik(data_akta)
+    pizni = [n for n in pershe if rik and int(n[1:5]) > rik]
+    nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items() if n not in pizni}
+    opysky = list(dict.fromkeys([o for o in E.OPYSKA_RE.findall(tekst) if len(o) != 17 or o not in nomery] + pizni))
     return nomery, opysky
 
 
@@ -222,7 +228,7 @@ class Zbir:
             tx, err = self.tekst(r['doc_url'])
             if tx is None:
                 return r['doc_id'], (-2 if err == 'HTTP 404' else 0, {}, []), err
-            nomery, opysky = rozbir(tx)
+            nomery, opysky = rozbir(tx, r.get('adjudication_date'))
             return r['doc_id'], (1, nomery, opysky, tekst_sha(tx)), ''
         with ThreadPoolExecutor(self.threads) as ex:
             for doc_id, v, err in ex.map(one, todo):

@@ -325,7 +325,7 @@ class CliTests(Base):
         ws = wb['Реєстр']
         head = [c.value for c in ws[1]]
         self.assertIsInstance(ws.cell(row=2, column=head.index('Дата ухвалення') + 1).value, dt.datetime)
-        zatr = {ws.cell(row=i, column=head.index('doc_id') + 1).value: ws.cell(row=i, column=head.index('Затримка надсилання, днів') + 1).value
+        zatr = {ws.cell(row=i, column=head.index('doc_id') + 1).value: ws.cell(row=i, column=head.index('Днів від ухвалення до надходження') + 1).value
                 for i in range(2, ws.max_row + 1)}
         self.assertEqual(zatr['125000001'], 253)                          # 29.05.2025 → 06.02.2026
         tekst = {ws.cell(row=i, column=head.index('doc_id') + 1).value: ws.cell(row=i, column=head.index('Текст') + 1).value
