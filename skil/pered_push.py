@@ -34,6 +34,9 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.4 (20.12.2026): у кроці 3 номер версії скрипта прибирається й у константі VERSIA (hudoc.py; раніше — лише VERSION,
+VERSIIA, __version__, і копія hudoc.py з новою версією давала хибний код 2: аудит практики, етап 5).
+
 1.3 (20.12.2026): крок 6 — синтаксис команд у файлах процесів GitHub Actions (bash -n, compile для python, заглушки
 замість ${{ … }}), як у .github/perevirka_procesiv.py репозиторію edrsr-indeks (процес «Перевірка процесів», d359aaa):
 помилка в рядку `run` інакше виявляється лише під час запуску процесу після push. Окремо — `procesy`.
@@ -68,7 +71,7 @@ OK_FAIL = ".git/pered_push_ok"   # 1.1: HEAD, що пройшов перевір
 ZAHLUSHKA = "@@VERSIIA@@"
 RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
 # 1.2: версія окремого скрипта — константа і «Версія X.Y.Z (дата)» у тексті
-RE_SKRYPT_KONST = re.compile(r"(?m)^([ \t]*(?:VERSION|VERSIIA|__version__)[ \t]*=[ \t]*)(['\"])[^'\"\n]*\2")
+RE_SKRYPT_KONST = re.compile(r"(?m)^([ \t]*(?:VERSION|VERSIIA|VERSIA|__version__)[ \t]*=[ \t]*)(['\"])[^'\"\n]*\2")
 RE_SKRYPT_TEKST = re.compile(r"Версія \d+(?:\.\d+){1,2}(?: \(\d{2}\.\d{2}\.\d{4}\))?")
 
 
