@@ -34,6 +34,11 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.5 (20.12.2026): після коду 0 — час перевірки (Київ) і коміт origin/main, на якому її зроблено, і перелік файлів,
+які після початку роботи змінювали і свої коміти, і інші чати (злилися чисто, але варто назвати в питанні про push).
+Між перевіркою і push інший чат може змінити main (20.12.2026: 8fc4e0f з'явився через 13 хв після перевірки) —
+тому перевірка запускається безпосередньо перед питанням, а в питанні названо коміт main, на якому її зроблено.
+
 1.4 (20.12.2026): у кроці 3 номер версії скрипта прибирається й у константі VERSIA (hudoc.py; раніше — лише VERSION,
 VERSIIA, __version__, і копія hudoc.py з новою версією давала хибний код 2: аудит практики, етап 5).
 
@@ -238,6 +243,16 @@ def predok(a, b):
     return subprocess.run(["git", "-C", str(KORIN), "merge-base", "--is-ancestor", a, b]).returncode == 0
 
 
+def chas_kyiv():
+    """Поточний час за Києвом (1.5), без залежностей; без бази часових поясів — UTC."""
+    import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y %H:%M (Київ)")
+    except Exception:
+        return datetime.datetime.now(datetime.timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+
+
 def pochatok():
     git("fetch", "-q", "origin", "main")
     sha = git("rev-parse", "origin/main").strip()
@@ -346,7 +361,13 @@ def perevirka(testy=False):
     print("\n".join(f"• {p}" for p in povidomlennia))
     if chuzhi:
         print(f"• main після початку роботи змінено іншими ({len(chuzhi)}): " + "; ".join(chuzhi[:5]))
+    spilni = [f for f in ikhni if pathlib.PurePosixPath(f).name != "CHANGELOG.md"]   # журнал зливається сам (крок 2)
+    if spilni:
+        print("• файли, змінені і своїми комітами, і в main іншими після початку роботи (злито, зміни main збережено): "
+              + ", ".join(spilni))
     print(f"✓ Можна push ({len(komity.splitlines())} коміт(ів) поверх origin/main; плагін {versiia_u('HEAD')}):\n{komity}")
+    print(f"• перевірено {chas_kyiv()} на origin/main {git('rev-parse', '--short=7', 'origin/main').strip()} — "
+          "питати про push одразу; якщо main зміниться до push, перевірка повториться")
 
 
 def obolonka_kroku(krok, robota, proces):
