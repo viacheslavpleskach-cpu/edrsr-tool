@@ -14,6 +14,9 @@
 tekst = -4 без пар (раніше номер із нього бувся як з повноцінного тексту), у erdr.json — neprydatnyi_tekst і bez_nomera
 (текст є, номера немає); читач попереджає про непридатні тексти й пише обидва числа в межі перевірки. На 1.6.0 / 4.6.1
 не проходять, на 1.7.0 / 4.6.2 — проходять.
+№ 31 (залишок; edrsr_indeks.py 1.3.0, erdr_indeks.py 1.8.0): в описі частини й erdr.json — результат тестів коміту
+збирача (testy_zbiracha, зі змінної EDRSR_TESTY_ZBIRACHA, яку пише процес збірки) і адреса запуску Actions
+(zapusk_zbirky); непридатний опис — «невідомо», без падіння. На 1.2.0 / 1.7.0 не проходять.
 """
 import csv, glob, importlib.util, json, os, shutil, sys, tempfile, types, unittest
 from unittest import mock
@@ -217,6 +220,20 @@ class Erdr18Chytach(unittest.TestCase):
         uv, m = self.zapyt()
         self.assertIn('7 документів мають порожній чи закороткий текст', uv)
         self.assertEqual((m['neprydatnyi_tekst'], m['z_tekstom_bez_nomera']), (7, 81))
+
+
+class Pokhodzhennia31(unittest.TestCase):
+    def test_testy_i_zapusk(self):
+        env = {'EDRSR_TESTY_ZBIRACHA': '{"protses": "Тести edrsr.py", "rezultat": "success", "sha": "abc"}',
+               'GITHUB_RUN_ID': '123', 'GITHUB_REPOSITORY': 'v/edrsr-indeks', 'GITHUB_SERVER_URL': 'https://github.com'}
+        with mock.patch.dict(os.environ, env):
+            for modul in (X, TE.X):
+                p = modul.pokhodzhennia()
+                self.assertEqual(p['testy_zbiracha']['rezultat'], 'success')
+                self.assertEqual(p['zapusk_zbirky'], 'https://github.com/v/edrsr-indeks/actions/runs/123')
+                self.assertIn('zalezhnosti', p)
+        with mock.patch.dict(os.environ, {'EDRSR_TESTY_ZBIRACHA': 'не json'}):
+            self.assertTrue(X.pokhodzhennia()['testy_zbiracha']['rezultat'].startswith('невідомо'))
 
 
 if __name__ == '__main__':

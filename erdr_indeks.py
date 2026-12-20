@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.7.0 (20.12.2026; незалежний аудит ЄДРСР № 18, залишок): текст, порожній чи
+Автор: В'ячеслав Плескач. Версія 1.8.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в erdr.json — testy_zbiracha і zapusk_zbirky,
+як у edrsr_indeks.py 1.3.0. Версія 1.7.0 (20.12.2026; незалежний аудит ЄДРСР № 18, залишок): текст, порожній чи
 коротший за E.MIN_ZNAKIV після перетворення HTML/RTF, — окремий стан tekst = -4 без пар (раніше з нього бралися номери
 як з повноцінного тексту, а відсутність номера виглядала як «номера немає»); такі документи дорахунок повторює раз на
 тиждень, як 404; в erdr.json за роками — neprydatnyi_tekst і bez_nomera (текст придатний, номера ЄРДР у ньому немає).
@@ -81,7 +82,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.7.0'
+VERSION = '1.8.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -431,6 +432,16 @@ def pokhodzhennia():
             r['zalezhnosti'][pak] = metadata.version(pak)
         except Exception:
             pass
+    # 1.3.0 / 1.8.0 (аудит ЄДРСР № 31, залишок): журнал тестів коміту збирача і запуск процесу збірки
+    t = os.environ.get('EDRSR_TESTY_ZBIRACHA', '').strip()
+    if t:
+        try:
+            r['testy_zbiracha'] = json.loads(t)
+        except ValueError:
+            r['testy_zbiracha'] = {'rezultat': 'невідомо (непридатний опис)', 'syryi': t[:200]}
+    if os.environ.get('GITHUB_RUN_ID'):
+        r['zapusk_zbirky'] = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                              f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     return r
 
 
