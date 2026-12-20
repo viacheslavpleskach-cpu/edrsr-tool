@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР № 17): рік у номері — 2012–2039 і не пізніше
+Автор: В'ячеслав Плескач. Версія 1.6.0 (20.12.2026; реєстр пропозицій № 222, шлях «без перебудови»): у pary_РРРР —
+zviazok (номер провадження акта / згадка іншого провадження / без контексту ЄРДР — edrsr.erdr_analiz), у dok_РРРР —
+publikatsiia (povna / skorochena / ne_vstanovleno — edrsr.vyd_publikatsii) і prydatnist_motyvy (tak / ni /
+ne_vstanovleno); числа зі стороннім контекстом («рахунок», «договір») — в описки, а не в пари. Нові й змінені
+документи отримують поля одразу, наявні — під час щотижневої звірки вмісту (частина doc_id % 13; повне охоплення —
+за 13 тижнів); до того — NULL («невідомо»). В erdr.json — oznaky_vid і в kilkist: z_oznakamy, bez_oznak, skorocheni.
+Повна перебудова — окреме рішення власника (№ 222, відкладено).
+Версія 1.5.0 (20.12.2026; незалежний аудит ЄДРСР № 17): рік у номері — 2012–2039 і не пізніше
 року ухвалення акта (edrsr.py 4.6.0: ERDR_RE, erdr_analiz); числа того самого вигляду з роком 2010–2011 чи пізнішим за
 рік акта йдуть в opysky_РРРР, а не в пари; уже зібрані пари з таким роком edrsr.py 4.6.0 відкидає під час пошуку.
 Версія 1.4.0 (20.12.2026; незалежний аудит ЄДРСР № 18): документ без адреси тексту, не
@@ -69,7 +76,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.5.0'
+VERSION = '1.6.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -104,12 +111,14 @@ log = E.log
 UA = f'erdr_indeks.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'
 
 PARY_KOL = ['erdr', 'doc_id', 'k', 'cause_num', 'court_code', 'court_name', 'adjudication_date', 'judgment_code',
-            'judgment_form', 'judge', 'pozytsiia']
+            'judgment_form', 'judge', 'pozytsiia', 'zviazok']   # 1.6.0 (№ 222): zviazok
 OPYSKY_KOL = ['nomer'] + PARY_KOL[1:10]
 DOK_KOL = ['doc_id', 'k', 'court_code', 'adjudication_date', 'date_publ', 'status', 'tekst', 'nomeriv',
-           'vidbytok', 'tekst_sha', 'vmist_pereviryv']          # 1.3.0 (№ 9): відбиток метаданих, хеш тексту, дата звірки
+           'vidbytok', 'tekst_sha', 'vmist_pereviryv',          # 1.3.0 (№ 9): відбиток метаданих, хеш тексту, дата звірки
+           'publikatsiia', 'prydatnist_motyvy']                  # 1.6.0 (№ 222): тип публікації, придатність для мотивів
 TYPY = {'doc_id': 'BIGINT', 'judgment_code': 'INTEGER', 'adjudication_date': 'DATE', 'date_publ': 'DATE',
-        'status': 'INTEGER', 'tekst': 'INTEGER', 'nomeriv': 'INTEGER', 'vmist_pereviryv': 'DATE'}
+        'status': 'INTEGER', 'tekst': 'INTEGER', 'nomeriv': 'INTEGER', 'vmist_pereviryv': 'DATE',
+        'zviazok': 'VARCHAR', 'publikatsiia': 'VARCHAR', 'prydatnist_motyvy': 'VARCHAR'}   # 1.6.0: '' → NULL («невідомо»)
 
 
 def vidbytok(r):
@@ -154,6 +163,21 @@ def rozbir(tekst, data_akta=None):
     nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items() if n not in pizni}
     opysky = list(dict.fromkeys([o for o in E.OPYSKA_RE.findall(tekst) if len(o) != 17 or o not in nomery] + pizni))
     return nomery, opysky
+
+
+def oznaky(tekst, data_akta, nomery, opysky):
+    """1.6.0 (№ 222): тип зв'язку кожного номера й тип публікації тексту (функції edrsr.py 4.6.0). Число, яке
+    edrsr.erdr_analiz відкидає (сторонній контекст), — з пар в описки. → (nomery, opysky, {'zviazky', 'publikatsiia',
+    'prydatnist_motyvy'})."""
+    an = E.erdr_analiz(tekst, data_akta)
+    vidk = [n for n in nomery if n not in an['nomery']]
+    nomery = {n: p for n, p in nomery.items() if n not in vidk}
+    pub = E.vyd_publikatsii(tekst)['publikatsiia']
+    if len(re.sub(r'\s+', ' ', tekst).strip()) < E.MIN_ZNAKIV:
+        pub = 'ne_vstanovleno'
+    pryd = {'povna': 'tak', 'skorochena': 'ni'}.get(pub, 'ne_vstanovleno')
+    return nomery, list(dict.fromkeys(list(opysky) + vidk)), {
+        'zviazky': {n: an['nomery'][n]['zviazok'] for n in nomery}, 'publikatsiia': pub, 'prydatnist_motyvy': pryd}
 
 
 # ---------------------------------------------------------------- метадані
@@ -229,7 +253,8 @@ class Zbir:
             if tx is None:
                 return r['doc_id'], (-2 if err == 'HTTP 404' else 0, {}, []), err
             nomery, opysky = rozbir(tx, r.get('adjudication_date'))
-            return r['doc_id'], (1, nomery, opysky, tekst_sha(tx)), ''
+            nomery, opysky, dod = oznaky(tx, r.get('adjudication_date'), nomery, opysky)
+            return r['doc_id'], (1, nomery, opysky, tekst_sha(tx), dod), ''
         with ThreadPoolExecutor(self.threads) as ex:
             for doc_id, v, err in ex.map(one, todo):
                 res[doc_id] = v
@@ -269,17 +294,19 @@ def ryadky(rows, res):
         v = res.get(r['doc_id'], (-1, {}, []))
         tekst, nomery, op = v[:3]
         sha = v[3] if len(v) > 3 else ''
+        dod = v[4] if len(v) > 4 else {}               # 1.6.0 (№ 222): без ознак — порожньо (NULL, «невідомо»)
         if r.get('status') == '0':
             tekst = -1
         elif not r.get('doc_url'):                     # 1.4.0 (аудит № 18): не вилучено, але адреси тексту немає
             tekst = -3
         for n, poz in nomery.items():
-            pary.append([n] + spil + [poz])
+            pary.append([n] + spil + [poz, dod.get('zviazky', {}).get(n, '')])
         for o in op:
             opysky.append([o] + spil)
         dok.append([r['doc_id'], k, r['court_code'], r['adjudication_date'], r.get('date_publ') or '',
                     r.get('status') or '', tekst, len(nomery), vidbytok(r), sha,
-                    E.kyiv_now().strftime('%Y-%m-%d') if sha else ''])
+                    E.kyiv_now().strftime('%Y-%m-%d') if sha else '', dod.get('publikatsiia', ''),
+                    dod.get('prydatnist_motyvy', '')])
     return pary, opysky, dok
 
 
@@ -411,13 +438,17 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
         d = con.execute(f"SELECT count(*), count(*) FILTER (WHERE tekst = 1), count(*) FILTER (WHERE tekst = 0), "
                         f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0), "
                         f"count(*) FILTER (WHERE tekst = -2), count(*) FILTER (WHERE vidbytok IS NULL), "
-                        f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL), count(*) FILTER (WHERE tekst = -3) "
+                        f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL), count(*) FILTER (WHERE tekst = -3), "
+                        f"count(*) FILTER (WHERE tekst = 1 AND publikatsiia IS NOT NULL), "
+                        f"count(*) FILTER (WHERE tekst = 1 AND publikatsiia IS NULL), "
+                        f"count(*) FILTER (WHERE publikatsiia = 'skorochena') "
                         f"FROM (SELECT {stari_kolonky(con, p, DOK_KOL)} FROM read_parquet('{p}'))").fetchone()
         pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
         kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], nemaie_failu=d[5],
                               vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1],
                               bez_vidbytka=d[6], bez_hesha_tekstu=d[7],       # 1.3.0 (№ 9)
-                              bez_adresy=d[8])                                # 1.4.0 (№ 18): не вилучено, адреси тексту немає
+                              bez_adresy=d[8],                                # 1.4.0 (№ 18): не вилучено, адреси тексту немає
+                              z_oznakamy=d[9], bez_oznak=d[10], skorocheni=d[11])   # 1.6.0 (№ 222)
     imena = {}
     for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
         rik = re.search(r'dok_(\d{4})', p).group(1)
@@ -461,6 +492,7 @@ def cmd_zbir(a):
         ch = opys(out, a.sudy, {**(stary or {}).get('dzherela_metadanykh', {}), **dzh}, f'zbir {a.roky}', zbirky)
         ch['vidbytky_vid'] = (stary or {}).get('vidbytky_vid') or (None if stary else E.kyiv_now().strftime('%Y-%m-%d'))
         ch['zvirka_vmistu'] = dict((stary or {}).get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
+        ch['oznaky_vid'] = (stary or {}).get('oznaky_vid') or E.kyiv_now().strftime('%Y-%m-%d')   # 1.6.0 (№ 222)
         json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         log(f'Готово: {out} — роки {ch["roky"]}, файлів {len(ch["files"])}')
     finally:
@@ -585,6 +617,8 @@ def cmd_dorakhunok(a):
             ch['zvirka_vmistu'].update(ostannia=E.kyiv_now().strftime('%Y-%m-%d'), tyzhden=tyzhden,
                                        perevireno=prychyny.get('щотижнева звірка вмісту', 0), zmineno_vmist=zmineno_vmist)
         ch['prychyny_zmin'] = dict(prychyny)
+        # 1.6.0 (№ 222): з якої дати нові й звірені документи отримують тип зв'язку й тип публікації
+        ch['oznaky_vid'] = stary.get('oznaky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if zminy else None)
         ch['ne_v_metadanykh'] = {'kilkist': len(ne_v_metadanykh), 'doc_id': ne_v_metadanykh[:200]}
         json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         with open(os.path.join(out, '.zmin'), 'w') as f:

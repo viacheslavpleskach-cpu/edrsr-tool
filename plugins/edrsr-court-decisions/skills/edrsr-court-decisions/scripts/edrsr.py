@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.6.0 (20.12.2026; незалежний аудит ЄДРСР, четверта черга, № 4, 17, 19, 20):
+Автор: В'ячеслав Плескач. Версія 4.6.1 (20.12.2026; реєстр пропозицій № 222): erdr без --in читає з покажчика тип
+зв'язку (колонка zviazok: номер провадження акта / згадка / без контексту) і тип публікації документа (збирач
+erdr_indeks.py 1.6.0+; роки читаються з union_by_name — старі файли без колонок); пари, зібрані раніше, — «невідомо»
+з попередженням (заповнюються щотижневою звіркою вмісту, повний цикл — 13 тижнів).
+Версія 4.6.0 (20.12.2026; незалежний аудит ЄДРСР, четверта черга, № 4, 17, 19, 20):
 № 4 — три окремі ознаки тексту: технічний стан файла, тип публікації (повна / скорочена — лише вступна й резолютивна
 частини / не встановлено) і придатність для аналізу мотивів (так / ні / не встановлено); <тека>/_publikatsii.tsv,
 блок publikatsii у підсумку texts і grep, колонки в Excel і erdr; для скороченої — кандидат повного тексту (той самий
@@ -158,7 +162,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.6.0'
+VERSION = '4.6.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -2973,7 +2977,8 @@ STORONNII_RE = re.compile(r'(?:рахун\w*|IBAN|р/р|МФО|ЄДРПОУ|РН
                           r'накладн\w*|договор\w*|поліс\w*|квитанці\w*|ID|№\s*документа)[^\d]{0,25}$', re.I)
 NAZVY_ZVIAZKU = {'provadzhennia_akta': 'номер провадження акта (перший з контекстом ЄРДР; шапка — насамперед)',
                  'zghadka': 'згадка іншого провадження (контекст ЄРДР)',
-                 'kandydat': 'число формату ЄРДР без контексту ЄРДР — не підтверджено'}
+                 'kandydat': 'число формату ЄРДР без контексту ЄРДР — не підтверджено',
+                 'nevidomo': 'невідомо (документ покажчика ще не звірено збирачем 1.6.0+)'}
 
 
 OPYSKA_RE = re.compile(r'(?:ЄРДР|розслідувань|провадженн\w*)[^.\d]{0,40}?№\s*(\d{14,19})(?!\d)')
@@ -3193,7 +3198,8 @@ def erdr_vyvid(a, rows, za_doc, pozytsii=None, zviazky=None, publ=None):
             s_ = spravy([r for r in rs if zviazky.get((n, r['doc_id'])) == 'provadzhennia_akta'])
             if len(s_) > 1:
                 pidtv[n] = s_
-        nepidtv = {k: v for k, v in collections.Counter(zviazky.values()).items() if k != 'provadzhennia_akta'}
+        nepidtv = {k: v for k, v in collections.Counter(zviazky.values()).items()
+                   if k not in ('provadzhennia_akta', 'nevidomo')}
         if nepidtv:
             uvaga('пари номер—документ без підтвердження контекстом номера провадження акта: '
                   + ', '.join(f'{NAZVY_ZVIAZKU[k]} — {v}' for k, v in sorted(nepidtv.items()))
@@ -3216,7 +3222,8 @@ def erdr_vyvid(a, rows, za_doc, pozytsii=None, zviazky=None, publ=None):
         uvaga(f'--maks-sprav {a.maks_sprav}: з виводу прибрано {len(prybrano)} номерів, що об\'єднують більше справ '
               f'(найбільший — {max(prybrano.values())} справ)')
     return dict(nomeriv=len(spr_n) + len(prybrano), spilni=kilka, masovykh=len(masovi), prybrano_maks_sprav=prybrano,
-                spilni_za_nomeramy_provadzhennia=pidtv if zviazky else 'не перевірялося (покажчик: контекст номера не збережено)',
+                spilni_za_nomeramy_provadzhennia=pidtv if zviazky else 'не перевірялося',
+                zviazok_nevidomyi=sum(1 for v in zviazky.values() if v == 'nevidomo'),
                 zviazky={NAZVY_ZVIAZKU.get(k, k): v for k, v in collections.Counter(zviazky.values()).items()},
                 skorocheni_publikatsii=skor)
 
@@ -3278,7 +3285,7 @@ def cmd_erdr_ix(a):
     prybraty(fi)                                     # 4.5.0 (№ 12): імовірні описки попереднього запуску не лишаються
     meta, d = erdr_ix_teka()
     con = duckdb.connect()
-    pary = f"read_parquet('{d}/pary_*.parquet')"
+    pary = f"read_parquet('{d}/pary_*.parquet', union_by_name=true)"   # 4.6.1: роки з колонкою zviazok і без неї
     nomery = {re.sub(r'\D', '', n) for n in (a.nomer or '').split(',') if n.strip()}
     nevirni = sorted(n for n in nomery if len(n) != 17)
     if nevirni:
@@ -3292,10 +3299,15 @@ def cmd_erdr_ix(a):
                                               f"(SELECT unnest(?)) OR k IN (SELECT unnest(?))", [kl, kl + kl1]).fetchall()}
         log(f'Справа {a.case}: номерів ЄРДР у покажчику — {len(z_spravy)}' + (f' ({", ".join(sorted(z_spravy))})' if z_spravy else ''))
     nomery_17 = sorted({n for n in nomery if len(n) == 17} | z_spravy)
-    rows, za_doc, poz, vidk_ix = [], {}, {}, []
+    rows, za_doc, poz, vidk_ix, zv_ix, publ_ix = [], {}, {}, [], {}, {}
+    # 4.6.1 (№ 222): тип зв'язку й тип публікації — зі збирача 1.6.0+; у старих рядках колонок немає (NULL → «невідомо»)
+    kol_p = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {pary}").fetchall()}
+    zv_sel = 'zviazok' if 'zviazok' in kol_p else 'NULL'
+    dok = f"read_parquet('{d}/dok_*.parquet', union_by_name=true)"
+    kol_d = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {dok}").fetchall()}
     if nomery_17:
         for r in con.execute(f"SELECT erdr, doc_id::VARCHAR, cause_num, strftime(adjudication_date, '%Y-%m-%d'), court_name, "
-                             f"judge, judgment_form, pozytsiia FROM {pary} WHERE erdr IN (SELECT unnest(?))",
+                             f"judge, judgment_form, pozytsiia, {zv_sel} FROM {pary} WHERE erdr IN (SELECT unnest(?))",
                              [nomery_17]).fetchall():
             n, doc = r[0], r[1]
             rik_n, rik_a = int(n[1:5]), _rik(r[3])     # 4.6.0 (№ 17): покажчик, зібраний до 4.6.0, міг містити 2010–2011
@@ -3308,14 +3320,22 @@ def cmd_erdr_ix(a):
                              'judge': r[5], 'judgment_form': r[6], 'web_url': f'https://reyestr.court.gov.ua/Review/{doc}'})
             za_doc.setdefault(doc, []).append(n)
             poz[(n, doc)] = r[7]
-    dod = erdr_vyvid(a, rows, za_doc, poz)
+            zv_ix[(n, doc)] = r[8] or 'nevidomo'
+        if za_doc and 'publikatsiia' in kol_d:
+            for doc, pb in con.execute(f"SELECT doc_id::VARCHAR, publikatsiia FROM {dok} WHERE doc_id::VARCHAR IN "
+                                       f"(SELECT unnest(?)) AND publikatsiia IS NOT NULL", [sorted(za_doc)]).fetchall():
+                if pb in NAZVY_PUBLIKATSII:
+                    publ_ix[doc] = {'publikatsiia': pb}
+    dod = erdr_vyvid(a, rows, za_doc, poz, zviazky=zv_ix, publ=publ_ix)
     if vidk_ix:
         uvaga(f'{len(vidk_ix)} пар покажчика відкинуто: рік у номері до 2012 чи після року ухвалення акта — не номер ЄРДР '
               f'(покажчик зібрано за ширшим виразом): ' + '; '.join(f'{n} у {d}' for n, d, _ in vidk_ix[:5]))
-    if rows:
-        uvaga('у покажчику не збережено, чи номер названо номером провадження самого акта, чи згадано інше провадження '
-              '(колонка pozytsiia: «shapka» — імовірно номер провадження акта, інші частини — згадка); для висновку про '
-              'зв\'язок проваджень звірити з текстом (erdr --in розрізняє це — колонка zviazok)')
+    nevid = sum(1 for v in zv_ix.values() if v == 'nevidomo')
+    if nevid:
+        uvaga(f'{nevid} з {len(zv_ix)} пар покажчика зібрано до збирача 1.6.0: тип зв\'язку (номер провадження акта чи '
+              f'згадка іншого провадження) і тип публікації для них невідомі — заповнюються щотижневою звіркою вмісту '
+              f'(повний цикл — 13 тижнів); колонка pozytsiia: «shapka» — імовірно номер провадження акта; для висновку '
+              f'про зв\'язок проваджень звірити з текстом (erdr --in)')
     # описки на одну цифру, що можуть бути шуканим номером
     shukani_im = sorted(set(nomery_17) | set(nevirni))
     imov = []

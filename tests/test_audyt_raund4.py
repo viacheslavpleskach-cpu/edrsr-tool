@@ -17,6 +17,9 @@
 однакова медіана за різного p90 — однакове місце; джерела вибірки суду — у підсумку; показник названо «дні від
 ухвалення до надходження» (і в загальному Excel); вилучені й неповні останні місяці — у попередженнях.
 На edrsr.py 4.5.1 тести не проходять, на 4.6.0 — проходять.
+Запис 222 реєстру пропозицій (клас Pokazhchyk222): збирач покажчика ЄРДР 1.6.0 пише тип зв'язку (zviazok) і тип
+публікації; читач edrsr.py 4.6.1 показує їх, пари старих збірок — «невідомо» з попередженням; роки з колонкою й без
+неї читаються разом. На erdr_indeks.py 1.5.0 / edrsr.py 4.6.0 не проходять.
 """
 import csv, json, os, shutil, sys, tempfile, types, unittest
 from unittest import mock
@@ -337,6 +340,71 @@ class Zatrymka19_20(unittest.TestCase):
         self.assertEqual(wb['Топ документів'].cell(1, 1).value, 'Днів від ухвалення до надходження')
         with open(tsv, encoding='utf-8') as f:
             self.assertTrue(f.readline().startswith('dniv_vid_ukhvalennia_do_nadkhodzhennia'))
+
+
+class Pokazhchyk222(unittest.TestCase):
+    """Запис 222: покажчик ЄРДР розрізняє номер провадження акта, згадку й тип публікації (шлях «без перебудови»)."""
+
+    INSHYI = '12021000000001477'
+
+    def tekst_zghadka(self):
+        motyvy = ('ВСТАНОВИВ:\nСуддя брала участь у кримінальному провадженні № ' + self.INSHYI + ', з якого виділено '
+                  'кримінальне провадження № ' + N + '. ' + 'Суд, відповідно до КПК, дійшов висновку. ' * 20
+                  + '\nКеруючись ст. 81 КПК України, суд,\n')
+        return tekst('2024-09-04', True, 'vidvid', 'заяву про відвід судді', motyvy=motyvy)
+
+    def test_oznaky(self):
+        X = TE.X
+        t = self.tekst_zghadka() + 'Кошти повернути на рахунок № 12024000000000555.\n'
+        nomery, opysky = X.rozbir(t, '2024-09-04')
+        nomery, opysky, dod = X.oznaky(t, '2024-09-04', nomery, opysky)
+        self.assertEqual(dod['zviazky'], {N: 'provadzhennia_akta', self.INSHYI: 'zghadka'})
+        self.assertNotIn('12024000000000555', nomery)                        # сторонній контекст — не пара
+        self.assertIn('12024000000000555', opysky)
+        self.assertEqual((dod['publikatsiia'], dod['prydatnist_motyvy']), ('povna', 'tak'))
+        skor = tekst('2024-09-04', False, 'vidvid', 'заяву про відвід судді')
+        n2, o2, d2 = X.oznaky(skor, '2024-09-04', *X.rozbir(skor, '2024-09-04'))
+        self.assertEqual((d2['publikatsiia'], d2['prydatnist_motyvy']), ('skorochena', 'ni'))
+
+    def test_pokazhchyk_novi_i_stari_ryadky(self):
+        import duckdb, subprocess
+        X = TE.X
+        ix = TE.IndeksTests('test_imovirni')
+        ix.setUp()
+        try:
+            t1 = self.tekst_zghadka()
+            n1, o1 = X.rozbir(t1, '2024-09-04')
+            n1, o1, d1 = X.oznaky(t1, '2024-09-04', n1, o1)
+            rows = [TE.doc(1, '757/1/24-к', '2024-09-04'), TE.doc(2, '757/2/25-к', '2025-03-01')]
+            # документ 1 — новий збирач (з ознаками), документ 2 — рядок старої збірки (без ознак)
+            ch = ix.zapys(rows, {'1': (1, n1, o1, 'sha1', d1), '2': (1, {N: 'shapka'}, [], 'sha2')})
+            self.assertEqual(ch['kilkist']['2024']['z_oznakamy'], 1)
+            self.assertEqual(ch['kilkist']['2025']['bez_oznak'], 1)
+            # рік 2025 — файл старої схеми, без нових колонок (як у релізі до 1.6.0)
+            con = duckdb.connect()
+            for nazva, kol in (('pary', 'zviazok'), ('dok', 'publikatsiia, prydatnist_motyvy')):
+                p = os.path.join(ix.ix, f'{nazva}_2025.parquet')
+                con.execute(f"COPY (SELECT * EXCLUDE ({kol}) FROM read_parquet('{p}')) TO '{p}.t' (FORMAT parquet)")
+                os.replace(p + '.t', p)
+            X.opys(ix.ix, '4910,2606', {}, 'test')
+            vyd = os.path.join(ix.d, 'vyd')
+            X.cmd_publikuj(types.SimpleNamespace(dir=ix.ix, repo='test/test', zalyshyty=2, lokalno=vyd, lantsiuh=''))
+            env = {**os.environ, 'EDRSR_ERDR': vyd, 'HOME': ix.d, 'USERPROFILE': ix.d, 'EDRSR_CACHE': os.path.join(ix.d, 'kesh')}
+            r = subprocess.run([sys.executable, '-I', TE.SCRIPT, 'erdr', '--nomer', N + ',' + self.INSHYI, '--out', 'q.tsv'],
+                               cwd=ix.d, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(ix.d, 'q.tsv'), encoding='utf-8') as f:
+                q = {(x['erdr'], x['doc_id']): x for x in csv.DictReader(f, delimiter='\t')}
+            self.assertTrue(q[(N, '1')]['zviazok'].startswith('номер провадження акта'))
+            self.assertTrue(q[(self.INSHYI, '1')]['zviazok'].startswith('згадка'))
+            self.assertTrue(q[(N, '2')]['zviazok'].startswith('невідомо'))
+            self.assertEqual(q[(N, '1')]['publikatsiia'], 'повна')
+            self.assertEqual(q[(N, '2')]['publikatsiia'], '')
+            self.assertIn('зібрано до збирача 1.6.0', r.stderr)
+            with open(os.path.join(ix.d, 'q.tsv.pidsumok.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['zviazok_nevidomyi'], 1)
+        finally:
+            ix.tearDown()
 
 
 if __name__ == '__main__':
