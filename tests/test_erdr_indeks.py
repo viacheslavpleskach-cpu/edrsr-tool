@@ -44,9 +44,12 @@ class Povtor404Tests(unittest.TestCase):
     def test_potribni_zminy(self):
         rows = [doc(1, 'a', '2025-01-01'), doc(2, 'b', '2025-01-01'), doc(3, 'c', '2025-01-01'),
                 doc(4, 'd', '2025-01-01'), doc(5, 'e', '2025-01-01', status='0')]
-        vidomi = {'1': ('1', 1), '2': ('1', 0), '3': ('1', -2), '5': ('1', 1)}   # 4 — новий, 5 — вилучено
-        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, False)], ['2', '4', '5'])
-        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, True)], ['2', '3', '4', '5'])
+        # 1.3.0: відомі — словники з відбитком метаданих (незмінні метадані: відбиток рядка вибірки)
+        v = lambda r, st, tx: {'status': st, 'tekst': tx, 'rik': 2025, 'vidbytok': X.vidbytok(dict(r, status=st)),
+                               'k': X.E.case_key(r['cause_num']), 'data': '2025-01-01', 'sha': None}
+        vidomi = {'1': v(rows[0], '1', 1), '2': v(rows[1], '1', 0), '3': v(rows[2], '1', -2), '5': v(rows[4], '1', 1)}
+        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, False)[0]], ['2', '4', '5'])
+        self.assertEqual([r['doc_id'] for r in X.potribni_zminy(rows, vidomi, True)[0]], ['2', '3', '4', '5'])
 
     def test_404_u_rozbori(self):
         z = X.Zbir(1)

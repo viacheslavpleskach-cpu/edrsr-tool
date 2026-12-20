@@ -1,7 +1,20 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, друга черга, № 7): ПІБ судді
+Автор: В'ячеслав Плескач. Версія 4.5.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, третя черга, № 12, 10, 9):
+№ 12 — маніфест текстів <тека>/_manifest.json: TXT, RTF і проміжний PDF використовуються повторно лише за того самого
+відбитка документа (doc_url, status, дати надходження й оприлюднення) і SHA-256 файлів; TXT без запису в маніфесті
+(зокрема створені до 4.5.0) texts завантажує заново, а grep, erdr --in і report їх не читають (попередження); нову
+версію документа, якої не вдалося завантажити, — з теки прибрано (стара редакція не видається за нову); застарілий RTF
+не стає джерелом PDF; запис — через тимчасовий файл і заміну (TXT, RTF, PDF, XLSX); all прибирає результати
+попереднього запуску з тією самою назвою до початку (нульова вибірка не лишає старих XLSX і PDF); erdr не лишає
+.opysky.tsv і .imovirni.tsv попереднього запуску, grep — копії джерел; report — manifest_zapusku в підсумку (вхід і
+створені файли з SHA-256). № 10 — ключ справи версії 2 (KLIUCH_VERSIIA): усі види тире → «-», м'який перенос
+прибирається; Python і SQL однакові; частини індексу з ключем 1 читаються за шардами обох ключів (попередження);
+обрізання варіантів літер-двійників — попередження; «справи» в Excel і erdr об'єднуються за ключем лише без
+суперечливих суфіксів і видів судочинства (obiednaty_spravy), колонка «Написання номера в реєстрі»; покажчик ЄРДР — ключ
+з cause_num. № 9 — erdr без --in: межі «зміни після збору» (vidbytky_vid, звірка вмісту), попередження для релізу без
+відбитків. Версія 4.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, друга черга, № 7): ПІБ судді
 зіставляються з рівнем — точний, скорочений (повне ПІБ проти ініціалів), неповний (лише прізвище чи частина ініціалів:
 «Вовк С.» на запит «Вовк С. В.»); суперечливі ініціали не збігаються, зокрема «Вовк СА» (ініціали великими без крапок
 раніше читалися як слово й давали збіг з «Вовк С. В.»). meta і nove: неповні збіги — кандидати з попередженням і
@@ -129,7 +142,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.4.0'
+VERSION = '4.5.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -796,18 +809,41 @@ def hrupuvaty_pib(zapysy):
 # 3.11: прибираються ВСІ пробільні символи (зокрема нерозривний пробіл U+00A0, вузькі пробіли, BOM) — однаково в SQL
 # і Python. До 3.11 SQL прибирав лише звичайний пробіл, і номери з NBSP (211 на 18,5 млн, 2021–2026) не знаходились.
 # Набір символів однаковий: Python — str.isspace() + U+200B, U+2060, U+FEFF; SQL (RE2) — той самий набір класами.
+# 4.5.0 — КЛЮЧ ВЕРСІЇ 2 (незалежний аудит ЄДРСР № 10, рішення власника 20.12.2026): усі види тире (‐ ‑ ‒ – — ― −
+# ﹘ ﹣ －) → «-» до зняття суфікса, м'який перенос U+00AD прибирається. До 4.5.0 «123/1/24–к» і «123/1/24-к» мали різні
+# ключі, і справа з нестандартним тире випадала мовчки. Зняття суфікса — лише для пошуку кандидатів: оригінал номера
+# зберігається в cause_num, а групування в «справи» (Excel, erdr) перевіряє суперечливі суфікси й вид судочинства
+# (obiednaty_spravy). Ключ v2 — у edrsr_indeks.py (kliuch_versiia в описі частини), erdr_indeks.py і sdi-tools
+# (kliuch_spravy.py). Читач у перехідний період для частин індексу з ключем 1 читає шарди обох ключів.
+KLIUCH_VERSIIA = 2
 PROBILY = ''.join(chr(c) for c in range(0x3001) if chr(c).isspace()) + '\u200b\u2060\ufeff'
 _PROBILY_RE = re.compile('[' + re.escape(PROBILY) + ']+')
 PROBILY_SQL = r'[\s\x{0B}\x{1C}-\x{1F}\x{85}\pZ\x{200B}\x{2060}\x{FEFF}]+'
+TYRE = '\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d'
+_TYRE_TR = {ord(c): '-' for c in TYRE}
+_TYRE_TR[0xAD] = None
+TYRE_SQL = r'[\x{2010}-\x{2015}\x{2212}\x{FE58}\x{FE63}\x{FF0D}]'
+SUFIKS = r'-[^/0-9-]{1,4}$'
 
 
 def case_key_sql(col):
-    return (f"regexp_replace(lower(regexp_replace(coalesce({col},''), '{PROBILY_SQL}', '', 'g')), "
-            f"'-[^/0-9-]{{1,4}}$', '')")
+    return (f"regexp_replace(lower(regexp_replace(regexp_replace(regexp_replace(coalesce({col},''), '{PROBILY_SQL}', '', 'g'), "
+            f"'\\x{{00AD}}', '', 'g'), '{TYRE_SQL}', '-', 'g')), '{SUFIKS}', '')")
 
 
 def case_key(s):
-    return re.sub(r'-[^/0-9-]{1,4}$', '', _PROBILY_RE.sub('', s or '').lower())
+    return re.sub(SUFIKS, '', _PROBILY_RE.sub('', s or '').translate(_TYRE_TR).lower())
+
+
+def case_key_v1(s):
+    """Ключ версії 1 (3.11–4.4.0) — лише для читання частин індексу, зібраних до 4.5.0."""
+    return re.sub(SUFIKS, '', _PROBILY_RE.sub('', s or '').lower())
+
+
+def sufiks_spravy(s):
+    """Літерний суфікс номера («к», «ц», «а», …) після нормалізації тире; '' — немає."""
+    m = re.search(r'-([^/0-9-]{1,4})$', _PROBILY_RE.sub('', s or '').translate(_TYRE_TR).lower())
+    return m.group(1) if m else ''
 
 
 # 4.1.3: літери-двійники (після lower()): латинська ↔ кирилична. У реєстрі номери з літерами бувають записані
@@ -816,16 +852,21 @@ DVIINYKY = dict(zip('aceiopxykmhtb', 'асеіорхукмнтв'))
 DVIINYKY.update({v: k for k, v in DVIINYKY.items()})
 
 
-def case_keys(c, mezha=64):
-    """Ключі справи з усіма варіантами літер-двійників (≤ mezha; понад — вихідний, усі латинські, усі кириличні)."""
-    k = case_key(c)
+def case_keys(c, mezha=64, kliuch=None):
+    """Ключі справи з усіма варіантами літер-двійників (≤ mezha; понад — вихідний, усі латинські, усі кириличні;
+    4.5.0: тоді попередження з кількістю неперевірених написань). kliuch — функція ключа (типово версія 2)."""
+    k = (kliuch or case_key)(c)
     poz = [i for i, ch in enumerate(k) if ch in DVIINYKY]
     if not poz:
         return [k]
     if 2 ** len(poz) > mezha:
         lat = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch >= 'а' else ch for ch in k)
         kyr = ''.join(DVIINYKY[ch] if ch in DVIINYKY and ch < 'а' else ch for ch in k)
-        return list(dict.fromkeys([k, lat, kyr]))
+        res = list(dict.fromkeys([k, lat, kyr]))
+        uvaga(f'номер «{c.strip()}» має {len(poz)} літер, що пишуться і латиницею, і кирилицею: перевірено лише '
+              f'{len(res)} написання (як у запиті, усі латинські, усі кириличні) з {2 ** len(poz)} можливих — записи '
+              f'цієї справи зі змішаним написанням можуть бути не знайдені; за потреби — шаблон LIKE з «_» на місці літер')
+        return res
     out = []
     for m in range(2 ** len(poz)):
         z = list(k)
@@ -834,6 +875,34 @@ def case_keys(c, mezha=64):
                 z[i] = DVIINYKY[z[i]]
         out.append(''.join(z))
     return list(dict.fromkeys(out))
+
+
+def obiednaty_spravy(rows):
+    """4.5.0 (аудит № 10): {ідентифікатор справи: [рядки]} — об'єднання за ключем лише без суперечливих реквізитів.
+    Якщо в межах ключа різні літерні суфікси («-к» і «-ц») чи різні види судочинства, рядки ділиться за ними (рядки без
+    суфікса й виду лишаються окремо) і видається попередження: зняття суфікса — для пошуку кандидатів, а не доказ, що це
+    одна справа."""
+    za_k = {}
+    for r in rows:
+        za_k.setdefault(case_key(r.get('cause_num', '')), []).append(r)
+    res, superechlyvi = {}, []
+    for k, rs in za_k.items():
+        def oznaka(r):
+            return (sufiks_spravy(r.get('cause_num', '')), str(r.get('justice_kind') or r.get('justice_kind_name') or ''))
+        suf = {oznaka(r)[0] for r in rs} - {''}
+        vyd = {oznaka(r)[1] for r in rs} - {''}
+        if len(suf) <= 1 and len(vyd) <= 1:
+            res[k] = rs
+            continue
+        superechlyvi.append(k)
+        for r in rs:
+            s_, v_ = oznaka(r)
+            res.setdefault(f'{k}#{s_ if len(suf) > 1 else ""}#{v_ if len(vyd) > 1 else ""}', []).append(r)
+    if superechlyvi:
+        pr = '; '.join(', '.join(sorted({r.get('cause_num', '') for r in za_k[k]})) for k in superechlyvi[:5])
+        uvaga(f'{len(superechlyvi)} номерів справ збігаються без суфікса, але мають різні суфікси чи види судочинства — '
+              f'як одну справу не об\'єднано (звірити, чи це та сама справа): {pr}')
+    return res
 
 
 def inshe_napysannia(rows, cs):
@@ -853,7 +922,7 @@ def years_from_case(cases):
     Рік — дві цифри після останньої «/» («757/28368/24-к» → 2024). Номер без року → None."""
     ys = []
     for c in cases:
-        m = re.search(r'/(\d{2})(?:\s*-\s*[^/0-9]{1,4})?\s*$', c.strip())
+        m = re.search(r'/(\d{2})(?:\s*-\s*[^/0-9]{1,4})?\s*$', c.strip().translate(_TYRE_TR))   # 4.5.0: будь-яке тире
         if not m:
             return None
         y = 2000 + int(m.group(1))
@@ -1315,6 +1384,19 @@ def ix_shard(k, n):
     return int(hashlib.md5(k.encode('utf-8')).hexdigest()[:8], 16) % n
 
 
+def ix_kliuchi(ch, exact, cs, like):
+    """4.5.0 (аудит № 10): ключі для вибору шардів частини. Частина, зібрана до 4.5.0 (kliuch_versiia немає чи 1),
+    розкладена за ключем версії 1 — до перебудови читаються шарди обох ключів."""
+    if int(ch.get('kliuch_versiia') or 1) >= KLIUCH_VERSIIA:
+        return exact
+    v1 = [k for c in cs if c not in like for k in case_keys(c, kliuch=case_key_v1)]
+    mezha('kliuch_spravy', f"частина {ch['chastyna']}: ключ версії 1 (до перебудови) — прочитано шарди обох ключів", True)
+    uvaga(f"частину індексу «{ch['chastyna']}» зібрано з ключем справи версії 1: записи, номер яких у реєстрі має інше "
+          f"тире, ніж у запиті (–, —, −), у ній можуть бути не знайдені до найближчої перебудови частини; повна перевірка "
+          f"цих років — у річних архівах (--dzherelo dsa чи portal)")
+    return list(dict.fromkeys(exact + v1))
+
+
 def ix_sprava_names(ch, keys):
     return [f"sprava_{ix_shard(k, ch['shardiv']):03d}.parquet" for k in keys]
 
@@ -1414,7 +1496,7 @@ def cmd_meta(a):
     ix_paths = {}
     for ch in {id(c): c for c in ix_roky.values()}.values():
         try:
-            names = ix_sprava_names(ch, exact) if ix_vyd == 'sprava' else ix_sud_names(ch, court_codes)
+            names = ix_sprava_names(ch, ix_kliuchi(ch, exact, cs, like)) if ix_vyd == 'sprava' else ix_sud_names(ch, court_codes)
             ix_paths[ch['chastyna']] = (ix_files(ch, names), ix_dicts(ch))
         except Exception as e:
             ix_zbii(ch, e)
@@ -1839,6 +1921,143 @@ def cmd_nove(a):
                    (dt.date.fromisoformat(do) + dt.timedelta(days=1)).isoformat(), pidsumok_tekst=tekst)
 
 
+# ---------------------------------------------------------------- маніфест текстів (4.5.0, аудит ЄДРСР № 12)
+# Готовий TXT, RTF чи проміжний PDF використовується повторно лише за тих самих хешів: <тека>/_manifest.json зберігає
+# для кожного doc_id відбиток версії документа (VIDBYTOK_POLIA рядка вибірки) і SHA-256 записаних файлів, для PDF —
+# SHA-256 джерела, з якого його перетворено. Файли без запису в маніфесті (зокрема створені до 4.5.0) вважаються
+# застарілими: texts завантажує їх заново, grep, erdr і report їх не читають. Запис — через тимчасовий файл і заміну.
+MANIFEST = '_manifest.json'
+MANIFEST_FORMAT = 1
+VIDBYTOK_POLIA = ('doc_id', 'doc_url', 'status', 'receipt_date', 'date_publ')
+
+
+def sha256_failu(p):
+    import hashlib
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def sha256_bytes(b):
+    import hashlib
+    return hashlib.sha256(b).hexdigest()
+
+
+def vidbytok_doc(r):
+    """Відбиток версії документа з рядка вибірки: зміна адреси тексту, статусу чи дат надходження й оприлюднення —
+    нова версія, готовий текст для неї не придатний."""
+    return sha256_bytes('\x1f'.join(str(r.get(k) or '').strip() for k in VIDBYTOK_POLIA).encode('utf-8'))[:24]
+
+
+def atomarno(path, dani):
+    """Записати bytes у path через тимчасовий файл у тій самій теці й os.replace."""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(dani)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def prybraty(*paths):
+    for p in paths:
+        if p and os.path.lexists(p):
+            os.remove(p)
+
+
+def manifest_tekstiv(d):
+    p = os.path.join(d, MANIFEST)
+    porozhnii = {'format': MANIFEST_FORMAT, 'teksty': {}, 'pdf': {}}
+    try:
+        with open(p, encoding='utf-8') as f:
+            m = json.load(f)
+    except FileNotFoundError:
+        return porozhnii
+    except Exception as e:
+        uvaga(f'маніфест текстів {p} непридатний ({str(e)[:80]}) — усі тексти теки вважаються неперевіреними')
+        return porozhnii
+    if not isinstance(m, dict) or m.get('format') != MANIFEST_FORMAT or not isinstance(m.get('teksty'), dict):
+        uvaga(f'маніфест текстів {p} невідомого формату — усі тексти теки вважаються неперевіреними')
+        return porozhnii
+    m.setdefault('pdf', {})
+    return m
+
+
+def zberehty_manifest(d, m):
+    m.update(format=MANIFEST_FORMAT, versiia=VERSION, onovleno=kyiv_now().strftime('%Y-%m-%dT%H:%M:%S'))
+    atomarno(os.path.join(d, MANIFEST), json.dumps(m, ensure_ascii=False, indent=0).encode('utf-8'))
+
+
+def zapysaty_tekst(d, r, txt, syri=None, html=False):
+    """TXT (і за syri — RTF як отримано) атомарно; RTF і позначка HTML попередньої версії прибираються → запис маніфесту."""
+    i = r['doc_id']
+    pt, pr, pf = (os.path.join(d, i + s) for s in ('.txt', '.rtf', '.html.flag'))
+    tb = txt.encode('utf-8')
+    if syri is not None:
+        atomarno(pr, syri)
+    else:
+        prybraty(pr)
+    atomarno(pt, tb)
+    if html:                                 # 3.11: старі тексти (2019 р.) — часто обрізаний HTML без змісту
+        open(pf, 'w').close()
+    else:
+        prybraty(pf)
+    return {'dzherelo': vidbytok_doc(r), 'txt': sha256_bytes(tb), 'rtf': sha256_bytes(syri) if syri is not None else None,
+            'html': bool(html), 'chas': kyiv_now().strftime('%Y-%m-%dT%H:%M:%S')}
+
+
+def prybraty_tekst(d, m, i):
+    """Застарілі файли документа (і проміжний PDF) — геть, щоб стара редакція не видавалася за поточну."""
+    prybraty(*(os.path.join(d, i + s) for s in ('.txt', '.rtf', '.html.flag')), os.path.join(d, '_pdf', i + '.pdf'))
+    m['teksty'].pop(i, None)
+    m['pdf'].pop(i, None)
+
+
+def zberehty_teksty(d, pary):
+    """Записати тексти [(рядок вибірки, текст)] з маніфестом (для текстів, отриманих поза texts, і тестів)."""
+    os.makedirs(d, exist_ok=True)
+    m = manifest_tekstiv(d)
+    for r, t in pary:
+        m['teksty'][r['doc_id']] = zapysaty_tekst(d, r, t)
+    zberehty_manifest(d, m)
+
+
+def tekst_dijsnyi(d, m, r, z_rtf=False):
+    """→ {'txt', 'rtf' (або None), 'txt_sha', 'rtf_sha'} лише для файлів, записаних для тієї самої версії документа
+    і не змінених після запису; інакше None."""
+    e = m['teksty'].get(r['doc_id'])
+    if not e or e.get('dzherelo') != vidbytok_doc(r):
+        return None
+    pt, pr = os.path.join(d, r['doc_id'] + '.txt'), os.path.join(d, r['doc_id'] + '.rtf')
+    if not os.path.exists(pt) or sha256_failu(pt) != e.get('txt'):
+        return None
+    rtf_ok = bool(e.get('rtf')) and os.path.exists(pr) and sha256_failu(pr) == e['rtf']
+    if z_rtf and not rtf_ok:
+        return None
+    return {'txt': pt, 'rtf': pr if rtf_ok else None, 'txt_sha': e['txt'], 'rtf_sha': e['rtf'] if rtf_ok else None}
+
+
+def teksty_dijsni(d, rows):
+    """→ ({doc_id: tekst_dijsnyi}, [doc_id з TXT у теці, не підтвердженим маніфестом]) + попередження."""
+    m = manifest_tekstiv(d) if os.path.isdir(d) else {'format': MANIFEST_FORMAT, 'teksty': {}, 'pdf': {}}
+    res, neperev = {}, []
+    for r in rows:
+        t = tekst_dijsnyi(d, m, r)
+        if t:
+            res[r['doc_id']] = t
+        elif os.path.exists(os.path.join(d, r['doc_id'] + '.txt')):
+            neperev.append(r['doc_id'])
+    if neperev:
+        uvaga(f'{len(neperev)} файлів TXT у {d} не підтверджено маніфестом для поточної версії документів (створені до '
+              f'4.5.0, для іншої версії документа чи змінені після завантаження) — не використано; запустіть texts з '
+              f'цією вибіркою (файли буде перевірено й за потреби завантажено заново)')
+    return res, neperev
+
+
 # ---------------------------------------------------------------- texts
 def read_tsv(path):
     with open(path, encoding='utf-8', newline='') as f:
@@ -1867,11 +2086,15 @@ def cmd_texts(a):
     vsi = read_tsv(a.inp)
     rows = [r for r in vsi if r.get('doc_url')]
     bez_url = [r['doc_id'] for r in vsi if not r.get('doc_url')]
-    def done(r):
-        return os.path.exists(os.path.join(a.dir, r['doc_id'] + '.txt')) and (not a.keep_rtf or os.path.exists(os.path.join(a.dir, r['doc_id'] + '.rtf')))
-    todo = [r for r in rows if not done(r)]
-    gotovi = len(rows) - len(todo)
-    log(f'З посиланням на текст: {len(rows)}, до завантаження: {len(todo)}')
+    # 4.5.0 (аудит № 12): повторно — лише TXT (і RTF) тієї самої версії документа з тими самими хешами (маніфест)
+    m = manifest_tekstiv(a.dir)
+    gotovi_id = {r['doc_id'] for r in rows if tekst_dijsnyi(a.dir, m, r, z_rtf=a.keep_rtf)}
+    todo = [r for r in rows if r['doc_id'] not in gotovi_id]
+    zastarili = [r['doc_id'] for r in todo if os.path.exists(os.path.join(a.dir, r['doc_id'] + '.txt'))]
+    gotovi = len(gotovi_id)
+    log(f'З посиланням на текст: {len(rows)}, до завантаження: {len(todo)}'
+        + (f' (з них {len(zastarili)} — наявні файли без підтвердження маніфестом: інша версія документа, змінений '
+           f'файл чи створені до 4.5.0)' if zastarili else ''))
     ctx = ssl_ctx()
 
     def get(r):
@@ -1881,29 +2104,31 @@ def cmd_texts(a):
                 data = urllib.request.urlopen(r['doc_url'], timeout=40, context=ctx).read()
                 if len(data) < 300:
                     raise IOError('порожня відповідь')
-                if a.keep_rtf:
-                    open(os.path.join(a.dir, r['doc_id'] + '.rtf'), 'wb').write(data)
                 raw = data.decode('cp1251', 'replace')
                 is_rtf = raw.lstrip().startswith('{\\rtf')
                 txt = sr.rtf_to_text(raw, errors='ignore') if is_rtf else html_to_text(raw)
-                open(os.path.join(a.dir, r['doc_id'] + '.txt'), 'w', encoding='utf-8').write(txt)
-                if not is_rtf:                       # 3.11: старі тексти (2019 р.) — часто обрізаний HTML без змісту
-                    open(os.path.join(a.dir, r['doc_id'] + '.html.flag'), 'w').close()
-                return None
+                return r['doc_id'], None, zapysaty_tekst(a.dir, r, txt, data if a.keep_rtf else None, html=not is_rtf)
             except Exception as e:
                 err = str(e)[:80]
                 if '404' in err:
                     break
                 time.sleep(2 * (att + 1))
-        return (r['doc_id'], err)
+        return r['doc_id'], err, None
 
     t = time.time(); fails = []; n = 0
     with ThreadPoolExecutor(a.threads) as ex:
-        for res in ex.map(get, todo):
+        for i, err, zapys in ex.map(get, todo):
             n += 1
-            if res: fails.append(res)
+            if zapys:
+                m['teksty'][i] = zapys
+                m['pdf'].pop(i, None)
+            else:
+                fails.append((i, err))
+                prybraty_tekst(a.dir, m, i)          # стара редакція не лишається замість не отриманої нової
             if n % 500 == 0:
+                zberehty_manifest(a.dir, m)
                 log(f'  {n}/{len(todo)} за {time.time() - t:.0f} с, помилок {len(fails)}')
+    zberehty_manifest(a.dir, m)
     dt = time.time() - t
     log(f'Готово: {n} за {dt:.0f} с ({n / max(dt, 1):.1f} док/с), помилок {len(fails)}')
     if not fails and os.path.exists(os.path.join(a.dir, '_fails.tsv')):
@@ -1916,7 +2141,11 @@ def cmd_texts(a):
             log('  Усі завантаження невдалі: можливо, od.reyestr.court.gov.ua заблоковано — запустіть «check».')
         # 4.3.0 (аудит № 25): збої завантаження — у попередження, а не лише в журнал
         uvaga(f'{len(fails)} текстів не завантажено (перелік — {a.dir}/_fails.tsv): висновки за текстом їх не охоплюють')
-    nep = nepovni_teksty(a.dir, [r['doc_id'] for r in rows])
+    zast_fail = sorted(set(zastarili) & {i for i, _ in fails})
+    if zast_fail:
+        uvaga(f'{len(zast_fail)} наявних текстів попередньої версії вилучено з теки, бо нову версію не завантажено — '
+              f'старі редакції не використовуються')
+    nep = nepovni_teksty(a.dir, [r['doc_id'] for r in rows if r['doc_id'] in m['teksty']])
     write_tsv(os.path.join(a.dir, '_nepovni.tsv'), ['doc_id', 'prychyna'], sorted(nep.items()))
     if nep:
         uvaga(f'{len(nep)} текстів можуть бути неповними (порожні, дуже короткі чи HTML замість RTF) — перелік у '
@@ -1927,8 +2156,10 @@ def cmd_texts(a):
     onovyty_pidsumok(a.inp + '.pidsumok.json', teksty={
         'odynytsia': 'документ (doc_id)', 'vhid': len(vsi), 'z_posylanniam': len(rows), 'bez_posylannia': len(bez_url),
         'vzhe_buly': gotovi, 'zavantazheno_zaraz': n - len(fails), 'pomylky': len(fails),
+        'zastarili_zamineno': len(zastarili) - len(zast_fail), 'zastarili_vylucheno': len(zast_fail),
         'pomylky_id': [i for i, _ in fails][:500], 'bez_posylannia_id': bez_url[:500],
-        'mozhlyvo_nepovni': len(nep), 'balans_zbihaietsia': balans, 'teka': a.dir})
+        'mozhlyvo_nepovni': len(nep), 'balans_zbihaietsia': balans, 'teka': a.dir,
+        'manifest': os.path.join(a.dir, MANIFEST), 'vhid_sha256': sha256_failu(a.inp)})
 
 
 MIN_ZNAKIV = 300   # 3.11: текст коротший — «майже порожній»
@@ -1942,7 +2173,8 @@ def nepovni_teksty(dirpath, ids):
         p = os.path.join(dirpath, i + '.txt')
         if not os.path.exists(p):
             continue
-        n = len(re.sub(r'\s+', ' ', open(p, encoding='utf-8', errors='replace').read()).strip())
+        with open(p, encoding='utf-8', errors='replace') as f:
+            n = len(re.sub(r'\s+', ' ', f.read()).strip())
         if os.path.exists(os.path.join(dirpath, i + '.html.flag')) and n < MIN_ZNAKIV_HTML:
             res[i] = f'HTML замість RTF, лише {n} знаків — перевірити повноту'   # 4.1.1: повний HTML не позначається
         elif n < MIN_ZNAKIV:
@@ -1956,11 +2188,12 @@ def cmd_grep(a):
     rows = read_tsv(a.inp)
     out, keep = [], []
     no_text = 0
+    dijsni, _ = teksty_dijsni(a.dir, rows)          # 4.5.0 (аудит № 12): лише тексти поточної версії документів
     for r in rows:
-        p = os.path.join(a.dir, r['doc_id'] + '.txt')
-        if not os.path.exists(p):
+        if r['doc_id'] not in dijsni:
             no_text += 1
             continue
+        p = dijsni[r['doc_id']]['txt']
         t = re.sub(r'\s+', ' ', open(p, encoding='utf-8', errors='replace').read())
         ms = list(rx.finditer(t))
         if a.invert:
@@ -1979,11 +2212,13 @@ def cmd_grep(a):
     write_tsv(a.out + '.docs.tsv', cols, [[k.get(c, '') for c in cols] for k in keep])
     if os.path.exists(a.inp + '.dzherela.txt'):
         shutil.copy(a.inp + '.dzherela.txt', a.out + '.docs.tsv.dzherela.txt')
+    else:                                            # 4.5.0 (№ 12): джерела попереднього пошуку не лишаються
+        prybraty(a.out + '.docs.tsv.dzherela.txt')
     log(f'Документів зі збігом{" (інвертовано: без збігу)" if a.invert else ""}: {len(keep)} з {len(rows)}; '
         f'фрагментів: {len(out)} → {a.out}; документи → {a.out}.docs.tsv' + (f'; без тексту: {no_text}' if no_text else ''))
     # 4.3.0 (аудит № 25): підсумок етапу — скільки документів перевірено і скільки ні (без тексту, можливо неповні)
-    bez = [r['doc_id'] for r in rows if not os.path.exists(os.path.join(a.dir, r['doc_id'] + '.txt'))]
-    nep = nepovni_teksty(a.dir, [r['doc_id'] for r in rows]) if os.path.isdir(a.dir) else {}
+    bez = [r['doc_id'] for r in rows if r['doc_id'] not in dijsni]
+    nep = nepovni_teksty(a.dir, list(dijsni)) if os.path.isdir(a.dir) else {}
     if bez:
         uvaga(f'{len(bez)} документів вибірки без тексту — пошук їх не охоплює; «збігів немає» стосується лише '
               f'{len(rows) - len(bez)} документів з текстом')
@@ -2018,7 +2253,8 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
             ('Суд', 'court_name', 32), ('Суддя-доповідач', 'judge', 24), ('Форма', 'judgment_form', 14),
             ('Вид судочинства', 'justice_kind_name', 16), ('Категорія', 'category_name', 40), ('Номер справи', 'cause_num', 18),
             ('Посилання', 'web_url', 14), ('Статус', 'status', 8), ('doc_id', 'doc_id', 11)]
-    nep = nepovni_teksty(dirpath, [r['doc_id'] for r in rows]) if dirpath and os.path.isdir(dirpath) else {}
+    dijsni = teksty_dijsni(dirpath, rows)[0] if dirpath and os.path.isdir(dirpath) else {}
+    nep = nepovni_teksty(dirpath, list(dijsni)) if dijsni else {}
     if dirpath and os.path.isdir(dirpath):
         cols.append(('Текст', '_tekst', 28))
     if rows and 'hits' in rows[0]:
@@ -2033,7 +2269,7 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         d1, d2 = _data(r.get('adjudication_date')), _data(r.get('receipt_date'))
         extra = {'_zatrymka': (d2 - d1).days if d1 and d2 else None}
         if dirpath:
-            ok = os.path.exists(os.path.join(dirpath, r['doc_id'] + '.txt'))
+            ok = r['doc_id'] in dijsni
             extra['_tekst'] = nep.get(r['doc_id']) or ('є' if ok else 'немає (не завантажено або вилучено)')
         vals = []
         for k in keys[1:]:
@@ -2063,12 +2299,10 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         sheet.auto_filter.ref = sheet.dimensions
     shapka(ws)
     # 3.11: аркуш «Справи» — ланцюжок інстанцій за номером справи
-    sp = {}
-    for r in rows:
-        sp.setdefault(case_key(r.get('cause_num', '')), []).append(r)
+    sp = obiednaty_spravy(rows)                       # 4.5.0 (№ 10): без суперечливих суфіксів і видів
     s2 = wb.create_sheet('Справи')
     s2.append(['Номер справи', 'Документів', 'Перша дата ухвалення', 'Остання дата ухвалення', 'Суди (за першою появою)',
-               'Судді-доповідачі', 'Найбільша затримка надсилання, днів'])
+               'Судді-доповідачі', 'Найбільша затримка надсилання, днів', 'Написання номера в реєстрі'])
     for k, rs in sorted(sp.items(), key=lambda x: min((r.get('adjudication_date') or '') for r in x[1])):
         ds = sorted(r.get('adjudication_date') or '' for r in rs)
         sudy = list(dict.fromkeys(r.get('court_name') or r.get('court_code', '') for r in sorted(rs, key=lambda r: r.get('adjudication_date') or '')))
@@ -2076,10 +2310,10 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         zt = [(_data(r.get('receipt_date')) - _data(r.get('adjudication_date'))).days for r in rs
               if _data(r.get('receipt_date')) and _data(r.get('adjudication_date'))]
         s2.append([rs[0].get('cause_num', k), len(rs), _data(ds[0]), _data(ds[-1]), ' → '.join(sudy), '; '.join(suddi),
-                   max(zt) if zt else None])
+                   max(zt) if zt else None, '; '.join(dict.fromkeys(r.get('cause_num', '') for r in rs))])
         for c in (3, 4):
             s2.cell(row=s2.max_row, column=c).number_format = 'DD.MM.YYYY'
-    for j, wdt in enumerate((20, 11, 12, 12, 60, 40, 12), 1):
+    for j, wdt in enumerate((20, 11, 12, 12, 60, 40, 12, 30), 1):
         s2.column_dimensions[get_column_letter(j)].width = wdt
     shapka(s2)
     if sources:
@@ -2093,11 +2327,19 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         s.column_dimensions['B'].width = 80
     wb.properties.creator = AUTHOR
     wb.properties.title = 'Реєстр судових рішень (ЄДРСР)'
-    wb.save(path)
+    tmp = f'{path}.{os.getpid()}.tmp.xlsx'                 # 4.5.0 (№ 12): атомарна заміна
+    try:
+        wb.save(tmp)
+        os.replace(tmp, path)
+    finally:
+        prybraty(tmp)
     log(f'Excel: {len(rows)} рядків, {len(sp)} справ → {path}')
 
 
 def pdf_report(rows, dirpath, path):
+    """4.5.0 (аудит № 12): джерело PDF — лише RTF чи TXT, підтверджені маніфестом для поточної версії документа;
+    проміжний <тека>/_pdf/<id>.pdf — повторно лише за того самого SHA-256 джерела; перетворення — у тимчасову теку,
+    перевірка й заміна; зведений PDF — через тимчасовий файл."""
     need('pypdf')
     from pypdf import PdfWriter, PdfReader
     soffice = shutil.which('soffice') or shutil.which('libreoffice')
@@ -2106,62 +2348,109 @@ def pdf_report(rows, dirpath, path):
         return
     tmp = os.path.join(dirpath, '_pdf')
     os.makedirs(tmp, exist_ok=True)
-    srcs, missing = [], []
+    m = manifest_tekstiv(dirpath)
+    dijsni, _ = teksty_dijsni(dirpath, rows)
+    srcs, missing, dzh_sha = [], [], {}
     for r in rows:
         i = r['doc_id']
-        rtf, txt = os.path.join(dirpath, i + '.rtf'), os.path.join(dirpath, i + '.txt')
-        src = rtf if os.path.exists(rtf) else txt if os.path.exists(txt) else None
-        if not src:
+        t = dijsni.get(i)
+        if not t:
             missing.append(i); continue
-        if not os.path.exists(os.path.join(tmp, i + '.pdf')):
-            srcs.append(src)
+        src, dzh_sha[i] = (t['rtf'], t['rtf_sha']) if t['rtf'] else (t['txt'], t['txt_sha'])
+        e, pp = m['pdf'].get(i), os.path.join(tmp, i + '.pdf')
+        if e and e.get('z') == dzh_sha[i] and os.path.exists(pp) and sha256_failu(pp) == e.get('pdf'):
+            continue
+        prybraty(pp)                                  # застарілий проміжний PDF не використовується
+        m['pdf'].pop(i, None)
+        srcs.append((i, src))
     t = time.time()
-    for k in range(0, len(srcs), 100):
-        subprocess.run([soffice, '--headless', '--norestore', '-env:UserInstallation=file:///tmp/lo_edrsr', '--convert-to', 'pdf',
-                        '--outdir', tmp] + srcs[k:k + 100], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
-        log(f'  PDF: {min(k + 100, len(srcs))}/{len(srcs)} за {time.time() - t:.0f} с')
+    nova = os.path.join(tmp, f'.novi_{os.getpid()}')
+    ne_vdalosia = []
+    try:
+        for k in range(0, len(srcs), 100):
+            shutil.rmtree(nova, ignore_errors=True)
+            os.makedirs(nova)
+            chastyna = srcs[k:k + 100]
+            subprocess.run([soffice, '--headless', '--norestore', '-env:UserInstallation=file:///tmp/lo_edrsr', '--convert-to',
+                            'pdf', '--outdir', nova] + [s_ for _, s_ in chastyna],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+            for i, s_ in chastyna:
+                np_ = os.path.join(nova, os.path.splitext(os.path.basename(s_))[0] + '.pdf')
+                try:
+                    if not len(PdfReader(np_).pages):
+                        raise ValueError('порожній PDF')
+                except Exception:
+                    ne_vdalosia.append(i); continue
+                os.replace(np_, os.path.join(tmp, i + '.pdf'))
+                m['pdf'][i] = {'z': dzh_sha[i], 'pdf': sha256_failu(os.path.join(tmp, i + '.pdf'))}
+            log(f'  PDF: {min(k + 100, len(srcs))}/{len(srcs)} за {time.time() - t:.0f} с')
+    finally:
+        shutil.rmtree(nova, ignore_errors=True)
+        zberehty_manifest(dirpath, m)
     w = PdfWriter()
     n = 0
     for r in rows:
-        p = os.path.join(tmp, r['doc_id'] + '.pdf')
-        if not os.path.exists(p):
+        i = r['doc_id']
+        if i in missing or i in ne_vdalosia or i not in m['pdf']:
             continue
         start = len(w.pages)
-        for pg in PdfReader(p).pages:
+        for pg in PdfReader(os.path.join(tmp, i + '.pdf')).pages:
             w.add_page(pg)
-        w.add_outline_item(f"{r.get('adjudication_date', '')} · {r.get('judgment_form', '')} · {r.get('cause_num', '')} · {r['doc_id']}", start)
+        w.add_outline_item(f"{r.get('adjudication_date', '')} · {r.get('judgment_form', '')} · {r.get('cause_num', '')} · {i}", start)
         n += 1
     w.add_metadata({'/Author': AUTHOR, '/Title': 'Тексти судових рішень (ЄДРСР)'})
-    with open(path, 'wb') as f:
-        w.write(f)
+    import io as _io
+    buf = _io.BytesIO()
+    w.write(buf)
+    atomarno(path, buf.getvalue())
     lost = len(rows) - n - len(missing)
     log(f'PDF: {n} документів, {len(w.pages)} сторінок → {path}' + (f'; без тексту: {len(missing)}' if missing else '')
         + (f'; НЕ перетворено в PDF (LibreOffice): {lost}' if lost else ''))
     if missing or lost:                         # 4.3.0 (аудит № 25): втрати PDF — у попередження й підсумок
         uvaga(f'PDF містить {n} з {len(rows)} документів: без тексту — {len(missing)}, не перетворено — {lost}')
     return {'odynytsia': 'документ (doc_id)', 'vhid': len(rows), 'u_pdf': n, 'storinok': len(w.pages),
-            'bez_tekstu_id': missing[:500], 'ne_peretvoreno': lost}
+            'bez_tekstu_id': missing[:500], 'ne_peretvoreno': lost, 'peretvoreno_zaraz': len(srcs) - len(ne_vdalosia),
+            'povtorno_za_heshem': n - (len(srcs) - len(ne_vdalosia))}
 
 
 def cmd_report(a):
     rows = read_tsv(a.inp)
     src = a.inp + '.dzherela.txt'
     sources = open(src, encoding='utf-8').readlines() if os.path.exists(src) else None
+    stvoreno = {}
     if a.xlsx:
         xlsx_report(rows, a.xlsx, sources, a.dir)
+        stvoreno[a.xlsx] = sha256_failu(a.xlsx)
     if a.pdf:
+        pdf = None
         if len(rows) > 2000 and not a.force:
             log(f'PDF на {len(rows)} документів буде дуже великим; додайте --force або звузьте вибірку (напр. через grep).')
         else:
             pdf = pdf_report(rows, a.dir, a.pdf)
             if pdf is not None and os.path.exists(a.inp + '.pidsumok.json'):
                 onovyty_pidsumok(a.inp + '.pidsumok.json', pdf=pdf)
+        if pdf is None and os.path.exists(a.pdf):      # 4.5.0 (№ 12): PDF попереднього запуску не видається за новий
+            os.remove(a.pdf)
+            uvaga(f'PDF цього запуску не створено — файл {a.pdf} попереднього запуску видалено')
+        elif pdf is not None:
+            stvoreno[a.pdf] = sha256_failu(a.pdf)
+    if os.path.exists(a.inp + '.pidsumok.json'):       # 4.5.0 (№ 12): маніфест запуску — вхід і створені файли
+        onovyty_pidsumok(a.inp + '.pidsumok.json', manifest_zapusku={
+            'chas': kyiv_now().strftime('%Y-%m-%dT%H:%M:%S'), 'vhid': {a.inp: sha256_failu(a.inp)},
+            'teksty': os.path.join(a.dir, MANIFEST), 'stvoreno': stvoreno})
 
 
 def cmd_all(a):
     a.out = a.name + '.tsv'
+    # 4.5.0 (аудит № 12): результати попереднього запуску з тією самою назвою прибираються до початку — у теці
+    # лишаються тільки файли цього запуску (нульова вибірка не повертає старих XLSX і PDF)
+    stari = [f for f in (a.name + '.xlsx', a.name + '.pdf', a.out, a.out + '.pidsumok.json', a.out + '.dzherela.txt')
+             if os.path.exists(f)]
+    prybraty(*stari)
+    if stari:
+        log(f'Прибрано результати попереднього запуску: {", ".join(stari)}')
     cmd_meta(a)
-    n = len(read_tsv(a.out))
+    n = len(read_tsv(a.out)) if os.path.exists(a.out) else 0
     if not n:
         return
     a.inp, a.dir = a.out, a.name + '_texts'
@@ -2395,13 +2684,16 @@ def cmd_erdr(a):
     if not a.dir:
         sys.exit('erdr: з --in потрібна й --dir (тексти вибірки)')
     rows = read_tsv(a.inp)
+    fo = re.sub(r'\.tsv$', '', a.out) + '.opysky.tsv'
+    prybraty(fo)                                     # 4.5.0 (№ 12): описки попереднього запуску не лишаються
     shukani = {re.sub(r'\D', '', n) for n in (a.nomer or '').split(',') if n.strip()}
     za_doc, bez, opysky, vsi_za_doc = {}, 0, [], {}
+    dijsni, _ = teksty_dijsni(a.dir, rows)
     for r in rows:
-        f = os.path.join(a.dir, r['doc_id'] + '.txt')
-        if not os.path.exists(f):
+        if r['doc_id'] not in dijsni:
             bez += 1
             continue
+        f = dijsni[r['doc_id']]['txt']
         tekst = open(f, encoding='utf-8', errors='replace').read()
         ns = erdr_nomery(tekst)
         vsi_za_doc[r['doc_id']] = ns
@@ -2417,7 +2709,6 @@ def cmd_erdr(a):
         po_spravi.setdefault(case_key(r['cause_num']), set()).update(vsi_za_doc.get(r['doc_id'], []))
     z_imovirnym = 0
     if opysky:
-        fo = re.sub(r'\.tsv$', '', a.out) + '.opysky.tsv'
         with open(fo, 'w', encoding='utf-8', newline='') as f:
             w = csv.writer(f, delimiter='\t', lineterminator='\n')
             w.writerow(['doc_id', 'cause_num', 'nomer_u_teksti', 'tsyfr', 'imovirnyi', 'imovirnyi_z', 'web_url'])
@@ -2447,9 +2738,9 @@ def erdr_vyvid(a, rows, za_doc, pozytsii=None):
             po_nomeru.setdefault(n, []).append(r)
 
     def spravy(rs):                                  # 4.1.5: справа = ключ; показується перше написання номера
-        s = {}
-        for r in sorted(rs, key=lambda r: (r['adjudication_date'], r['doc_id'])):
-            s.setdefault(case_key(r['cause_num']), r['cause_num'])
+        s = {}                                       # 4.5.0 (№ 10): без суперечливих суфіксів і видів
+        for k, gr in obiednaty_spravy(sorted(rs, key=lambda r: (r['adjudication_date'], r['doc_id']))).items():
+            s[k] = gr[0]['cause_num']
         return sorted(s.values())
 
     spr_n = {n: spravy(rs) for n, rs in po_nomeru.items()}
@@ -2538,6 +2829,8 @@ def cmd_erdr_ix(a):
     if not (a.nomer or a.case):
         sys.exit('erdr без --in: задайте --nomer (номер ЄРДР) або --case (номер справи) — пошук у покажчику ЄРДР')
     duckdb = need('duckdb')
+    fi = re.sub(r'\.tsv$', '', a.out) + '.imovirni.tsv'
+    prybraty(fi)                                     # 4.5.0 (№ 12): імовірні описки попереднього запуску не лишаються
     meta, d = erdr_ix_teka()
     con = duckdb.connect()
     pary = f"read_parquet('{d}/pary_*.parquet')"
@@ -2548,8 +2841,10 @@ def cmd_erdr_ix(a):
     z_spravy = set()
     if a.case:
         kl = sorted({k for c in a.case.split(',') if c.strip() for k in case_keys(c.strip())})
-        z_spravy = {x[0] for x in con.execute(f'SELECT DISTINCT erdr FROM {pary} WHERE k IN (SELECT unnest(?))',
-                                              [kl]).fetchall()}
+        # 4.5.0 (№ 10): ключ версії 2 — з cause_num (у покажчику до 4.5.0 k — версії 1), а також збережений k обох версій
+        kl1 = sorted({k for c in a.case.split(',') if c.strip() for k in case_keys(c.strip(), kliuch=case_key_v1)})
+        z_spravy = {x[0] for x in con.execute(f"SELECT DISTINCT erdr FROM {pary} WHERE {case_key_sql('cause_num')} IN "
+                                              f"(SELECT unnest(?)) OR k IN (SELECT unnest(?))", [kl, kl + kl1]).fetchall()}
         log(f'Справа {a.case}: номерів ЄРДР у покажчику — {len(z_spravy)}' + (f' ({", ".join(sorted(z_spravy))})' if z_spravy else ''))
     nomery_17 = sorted({n for n in nomery if len(n) == 17} | z_spravy)
     rows, za_doc, poz = [], {}, {}
@@ -2574,7 +2869,6 @@ def cmd_erdr_ix(a):
                 if (len(n) == 17 and odna_tsyfra(r[0], n)) or r[0] == n:
                     imov.append([n, r[0], r[1], r[2], r[3], r[4], r[5], r[6], f'https://reyestr.court.gov.ua/Review/{r[1]}'])
     if imov:
-        fi = re.sub(r'\.tsv$', '', a.out) + '.imovirni.tsv'
         write_tsv(fi, ['erdr', 'nomer_u_teksti', 'doc_id', 'cause_num', 'adjudication_date', 'court_name', 'judge',
                        'judgment_form', 'web_url'], imov)
         uvaga(f'{len(imov)} документів містять число на одну цифру відмінне від шуканого номера (імовірні описки) — '
@@ -2600,9 +2894,19 @@ def cmd_erdr_ix(a):
         if ne_zav:
             uvaga(f'у покажчику ЄРДР немає {ne_zav} документів, текст яких не завантажено (опис релізу старої схеми: '
                   f'скільки з них — 404, тобто файлу немає на сервері, невідомо); їхні номери ЄРДР не охоплено')
+    # 4.5.0 (аудит № 9): чи відстежено зміни метаданих і виправлення текстів після збору документа
+    vv, zv = meta.get('vidbytky_vid'), meta.get('zvirka_vmistu') or {}
+    if not vv:
+        uvaga('покажчик ЄРДР зібрано без відбитків метаданих (збирач до 1.3.0): зміну номера справи, дати ухвалення чи '
+              'адреси тексту після збору документа не відстежено — зв\'язки для висновку звіряти з реєстром')
+    zminy = (f'зміни номера справи, дати, адреси тексту й статусу відстежуються з {vv} (раніші зміни адреси тексту — не '
+             f'перевірено); виправлення тексту за сталої адреси — щотижнева звірка частинами (повний цикл — '
+             f'{zv.get("chastka", "?")} тижнів; остання — {zv.get("ostannia") or "ще не проводилась"})') if vv else \
+        'зміни метаданих і текстів після збору документа не відстежено (реліз без відбитків)'
     mezha('pokazhchyk_erdr', {'reliz': meta.get('tag'), 'zibrano': meta.get('zibrano'), 'perevireno': perev,
                               'ne_zavantazheno': ne_zav, 'nemaie_failu_404': bez_failu,
-                              'sudy': list(meta.get('sudy', {})), 'roky': meta.get('roky')})
+                              'sudy': list(meta.get('sudy', {})), 'roky': meta.get('roky'), 'zminy_pislia_zboru': zminy,
+                              'ne_v_metadanykh': meta.get('ne_v_metadanykh')})
     uvaga(f"покажчик ЄРДР охоплює лише суди: {sudy}; {meta['vyd']}; ухвалені {meta['roky'][0]}–{meta['roky'][-1]} рр.; "
           f"лише документи з текстом (вилучені з доступу — ні); збірка {meta['zibrano'].replace('T', ' ')} "
           f"(реліз {meta['tag']}). Справи інших судів — вибіркою meta, texts і erdr --in")

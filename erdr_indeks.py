@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.2.1 (20.12.2026): в erdr.json — коміт збирача, sha256 скриптів і версії залежностей
+Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР № 9 і 10): у dok_РРРР — відбиток метаданих
+документа (vidbytok: номер справи, дата ухвалення, адреса тексту, статус), хеш тексту (tekst_sha) і дата звірки
+(vmist_pereviryv); зміна відбитка — текст наново і повна заміна пар документа в УСІХ роках (перенесення між роками;
+документ у кількох роках — переобробляється); виправлення тексту за сталої адреси — щотижнева звірка вмісту частинами
+(у неділю чи з --zvirka-vmistu: doc_id % 13 = тиждень ISO % 13, повний цикл — 13 тижнів); реліз без відбитків — перший
+прохід лише записує відбитки з поточних метаданих без завантажень (документи, чий ключ справи чи дата вже відрізняються,
+— наново); документи, яких немає в поточних метаданих, не вилучаються, а лічаться (ne_v_metadanykh); в erdr.json і
+erdr_meta.json — vidbytky_vid, zvirka_vmistu, prychyny_zmin, kliuch_versiia; perevir — той самий doc_id в іншому році;
+k — ключ справи версії 2. Версія 1.2.1 (20.12.2026): в erdr.json — коміт збирача, sha256 скриптів і версії залежностей
 (zbirach_git, skrypty_sha256, zalezhnosti; аудит ЄДРСР № 31). Версія 1.2.0 (20.12.2026): поле perevireno в erdr_meta.json — час останнього успішного
 збору чи дорахування, також без змін (команда vidmitka); підсумок причин помилок завантаження текстів у журналі (404 —
 теж серед причин). Версія 1.1.0 (19.12.2026): документ, на файл якого сервер текстів відповідає 404 (файлу немає),
@@ -25,7 +33,7 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   dok_РРРР.parquet     — облік документів: doc_id, k, court_code, adjudication_date, date_publ, status, tekst
                          (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу чи немає посилання,
                          -2 — на сервері текстів файлу немає (404; з 1.1.0)),
-                         nomeriv;
+                         nomeriv; з 1.3.0 — vidbytok, tekst_sha, vmist_pereviryv (у релізах до 1.3.0 цих колонок немає);
   erdr.json            — опис: суди, роки, кількість, джерело метаданих, файли з sha256.
 Тексти в покажчик не потрапляють (читаються й одразу відкидаються).
 
@@ -54,7 +62,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.2.1'
+VERSION = '1.3.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -63,6 +71,15 @@ PREF = 'e'
 META = 'erdr_meta.json'
 MAKS_429 = 50
 POVTOR_404_DEN = 6          # 1.1.0: документи з tekst = -2 (404) дорахунок повторює лише в цей день тижня (6 — неділя)
+# 1.3.0 (незалежний аудит ЄДРСР № 9, рішення власника 20.12.2026): відбиток метаданих документа — зміна номера справи,
+# дати ухвалення, адреси тексту чи статусу = текст наново і повна заміна пар документа (у всіх роках: перенесення між
+# роками перевіряється за doc_id глобально). Виправлення тексту за сталої адреси — щотижнева повторна звірка вмісту
+# (у день POVTOR_404_DEN) частинами: документи з doc_id % ZVIRKA_CHASTKA = (номер тижня ISO) % ZVIRKA_CHASTKA — повний
+# цикл за ZVIRKA_CHASTKA тижнів (≈60 тис. текстів, ≈50 хв за тиждень). Для релізів без відбитків перший прохід лише
+# рахує відбитки з поточних метаданих без завантажень (ті, чий ключ справи чи дата вже відрізняються, — наново);
+# зв'язки, зібрані до vidbytky_vid, на зміну адреси тексту не перевірено.
+VIDBYTOK_POLIA = ('cause_num', 'adjudication_date', 'doc_url', 'status')
+ZVIRKA_CHASTKA = 13
 
 
 def load_edrsr():
@@ -82,9 +99,20 @@ UA = f'erdr_indeks.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrs
 PARY_KOL = ['erdr', 'doc_id', 'k', 'cause_num', 'court_code', 'court_name', 'adjudication_date', 'judgment_code',
             'judgment_form', 'judge', 'pozytsiia']
 OPYSKY_KOL = ['nomer'] + PARY_KOL[1:10]
-DOK_KOL = ['doc_id', 'k', 'court_code', 'adjudication_date', 'date_publ', 'status', 'tekst', 'nomeriv']
+DOK_KOL = ['doc_id', 'k', 'court_code', 'adjudication_date', 'date_publ', 'status', 'tekst', 'nomeriv',
+           'vidbytok', 'tekst_sha', 'vmist_pereviryv']          # 1.3.0 (№ 9): відбиток метаданих, хеш тексту, дата звірки
 TYPY = {'doc_id': 'BIGINT', 'judgment_code': 'INTEGER', 'adjudication_date': 'DATE', 'date_publ': 'DATE',
-        'status': 'INTEGER', 'tekst': 'INTEGER', 'nomeriv': 'INTEGER'}
+        'status': 'INTEGER', 'tekst': 'INTEGER', 'nomeriv': 'INTEGER', 'vmist_pereviryv': 'DATE'}
+
+
+def vidbytok(r):
+    """1.3.0 (№ 9): відбиток метаданих документа (номер справи, дата ухвалення, адреса тексту, статус)."""
+    return hashlib.sha256('\x1f'.join(str(r.get(k) or '').strip()[:10] if k == 'adjudication_date' else
+                                      str(r.get(k) or '').strip() for k in VIDBYTOK_POLIA).encode('utf-8')).hexdigest()[:16]
+
+
+def tekst_sha(tx):
+    return hashlib.sha256(re.sub(r'\s+', ' ', tx).strip().encode('utf-8')).hexdigest()[:16]
 
 # частини тексту: «ВСТАНОВИВ» відкриває мотивувальну, остання «УХВАЛИВ/ПОСТАНОВИВ/ЗАСУДИВ/ВИРІШИВ:» — резолютивну
 MOTYV_RE = re.compile(r'В\s*С\s*Т\s*А\s*Н\s*О\s*В\s*И\s*(?:В|Л\s*А)\b')
@@ -179,7 +207,7 @@ class Zbir:
         return None, err
 
     def obrobyty(self, rows):
-        """→ {doc_id: (tekst 1/0, nomery {n: pozytsiia}, opysky [..])} для документів зі status≠0 і посиланням."""
+        """→ {doc_id: (tekst 1/0/-2, nomery {n: pozytsiia}, opysky [..], хеш тексту)} для документів зі status≠0 і посиланням."""
         todo = [r for r in rows if r.get('status') != '0' and r.get('doc_url')]
         res, t, n, pom = {}, time.time(), 0, 0
         prychyny = collections.Counter()
@@ -191,7 +219,7 @@ class Zbir:
             if tx is None:
                 return r['doc_id'], (-2 if err == 'HTTP 404' else 0, {}, []), err
             nomery, opysky = rozbir(tx)
-            return r['doc_id'], (1, nomery, opysky), ''
+            return r['doc_id'], (1, nomery, opysky, tekst_sha(tx)), ''
         with ThreadPoolExecutor(self.threads) as ex:
             for doc_id, v, err in ex.map(one, todo):
                 res[doc_id] = v
@@ -228,7 +256,9 @@ def ryadky(rows, res):
         k = E.case_key(r['cause_num'])
         spil = [r['doc_id'], k, r['cause_num'], r['court_code'], r['court_name'], r['adjudication_date'],
                 r['judgment_code'], r['judgment_form'], r['judge']]
-        tekst, nomery, op = res.get(r['doc_id'], (-1, {}, []))
+        v = res.get(r['doc_id'], (-1, {}, []))
+        tekst, nomery, op = v[:3]
+        sha = v[3] if len(v) > 3 else ''
         if r.get('status') == '0' or not r.get('doc_url'):
             tekst = -1
         for n, poz in nomery.items():
@@ -236,7 +266,8 @@ def ryadky(rows, res):
         for o in op:
             opysky.append([o] + spil)
         dok.append([r['doc_id'], k, r['court_code'], r['adjudication_date'], r.get('date_publ') or '',
-                    r.get('status') or '', tekst, len(nomery)])
+                    r.get('status') or '', tekst, len(nomery), vidbytok(r), sha,
+                    E.kyiv_now().strftime('%Y-%m-%d') if sha else ''])
     return pary, opysky, dok
 
 
@@ -264,11 +295,31 @@ def zapys_roku(con, out, nazva, rik, kol, tsv_novi, stari=None, vyluchyty=None):
             con.execute('CREATE OR REPLACE TEMP TABLE vyl(doc_id BIGINT)')
             con.executemany('INSERT INTO vyl VALUES (?)', [(int(i),) for i in vyluchyty])
             umova = ' WHERE doc_id NOT IN (SELECT doc_id FROM vyl)'
-        chastyny.insert(0, f"SELECT {', '.join(kol)} FROM read_parquet('{stari}'){umova}")
+        chastyny.insert(0, f"SELECT {stari_kolonky(con, stari, kol)} FROM read_parquet('{stari}'){umova}")
     poriadok = {'pary': 'erdr, doc_id', 'opysky': 'nomer, doc_id', 'dok': 'doc_id'}[nazva]
     tmp = dst + '.tmp'
     con.execute(f"COPY (SELECT * FROM ({' UNION ALL '.join(chastyny)}) ORDER BY {poriadok}) TO '{tmp}' "
                 f"(FORMAT parquet, COMPRESSION zstd)")
+    os.replace(tmp, dst)
+
+
+def stari_kolonky(con, path, kol):
+    """1.3.0: колонки старого файла; яких немає (файли до 1.3.0 — vidbytok, tekst_sha, vmist_pereviryv) — NULL."""
+    ie = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{path}')").fetchall()}
+    return ', '.join(c if c in ie else f"CAST(NULL AS {TYPY.get(c, 'VARCHAR')}) AS {c}" for c in kol)
+
+
+def doplnyty_vidbytky(con, out, rik, vb):
+    """1.3.0: записати відбитки vb {doc_id: відбиток} у dok_<rik> без завантаження текстів (решта рядка — як була)."""
+    if not vb:
+        return
+    dst = os.path.join(out, f'dok_{rik}.parquet')
+    con.execute('CREATE OR REPLACE TEMP TABLE vb(doc_id BIGINT, v VARCHAR)')
+    con.executemany('INSERT INTO vb VALUES (?, ?)', [(int(i), v) for i, v in vb.items()])
+    sel = stari_kolonky(con, dst, DOK_KOL)
+    tmp = dst + '.tmp'
+    con.execute(f"COPY (SELECT * REPLACE (coalesce(vb.v, d.vidbytok) AS vidbytok) FROM (SELECT {sel} FROM "
+                f"read_parquet('{dst}')) d LEFT JOIN vb USING (doc_id) ORDER BY doc_id) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
     os.replace(tmp, dst)
 
 
@@ -347,16 +398,20 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
         roky.append(rik)
         d = con.execute(f"SELECT count(*), count(*) FILTER (WHERE tekst = 1), count(*) FILTER (WHERE tekst = 0), "
                         f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0), "
-                        f"count(*) FILTER (WHERE tekst = -2) FROM read_parquet('{p}')").fetchone()
+                        f"count(*) FILTER (WHERE tekst = -2), count(*) FILTER (WHERE vidbytok IS NULL), "
+                        f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL) "
+                        f"FROM (SELECT {stari_kolonky(con, p, DOK_KOL)} FROM read_parquet('{p}'))").fetchone()
         pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
         kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], nemaie_failu=d[5],
-                              vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1])
+                              vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1],
+                              bez_vidbytka=d[6], bez_hesha_tekstu=d[7])       # 1.3.0 (№ 9)
     imena = {}
     for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
         rik = re.search(r'dok_(\d{4})', p).group(1)
         for nm in con.execute(f"SELECT DISTINCT court_code, court_name FROM read_parquet('{out}/pary_{rik}.parquet')").fetchall():
             imena[nm[0]] = nm[1]
     ch = {'format': FORMAT, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'), 'erdr_indeks': VERSION,
+          'kliuch_versiia': E.KLIUCH_VERSIIA,   # 1.3.0 (аудит № 10): k нових пар — ключ версії 2; читач рахує ключ з cause_num
           'edrsr': E.VERSION, 'rezhym': rezhym, 'sudy': {k: imena.get(k, '') for k in sudy.split(',')},
           'vyd': 'кримінальні (justice_kind 2)', 'roky': roky, 'kilkist': kilk, 'dzherela_metadanykh': dzherela,
           'zbirky_rokiv': zbirky or {}, **pokhodzhennia()}
@@ -391,20 +446,47 @@ def cmd_zbir(a):
             zbirky[str(rik)] = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
             log(f'  {rik}: документів {len(dok)}, пар {len(pary)}, описок {len(opysky)}')
         ch = opys(out, a.sudy, {**(stary or {}).get('dzherela_metadanykh', {}), **dzh}, f'zbir {a.roky}', zbirky)
+        ch['vidbytky_vid'] = (stary or {}).get('vidbytky_vid') or (None if stary else E.kyiv_now().strftime('%Y-%m-%d'))
+        ch['zvirka_vmistu'] = dict((stary or {}).get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
+        json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         log(f'Готово: {out} — роки {ch["roky"]}, файлів {len(ch["files"])}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def potribni_zminy(rows, vidomi, povtor_404):
-    """Документи для дорахунку: нові, зі зміненим status, не завантажені минулого разу (tekst 0); файли з 404 (tekst -2)
-    — лише коли povtor_404. vidomi: doc_id → (status, tekst)."""
-    zminy = []
+def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
+    """Документи для дорахунку → (zminy, tilky_vidbytok {doc_id: відбиток}, prychyny Counter).
+    vidomi: doc_id → {'status', 'tekst', 'rik', 'vidbytok', 'k', 'data', 'sha'} (з dok_РРРР).
+    zminy: нові; зі зміненим відбитком метаданих (номер справи, дата, адреса тексту, статус — 1.3.0, № 9) чи статусом;
+    не завантажені минулого разу (tekst 0); з 404 (tekst -2) — лише коли povtor_404; частина щотижневої звірки вмісту
+    (zvirka_tyzhden — номер тижня). Для документів без відбитка (реліз до 1.3.0): ключ справи чи дата відрізняються —
+    у zminy, інакше відбиток лише записується (tilky_vidbytok), без завантаження."""
+    zminy, tilky, pr = [], {}, collections.Counter()
     for r in rows:
         v = vidomi.get(r['doc_id'])
-        if v is None or v[0] != r['status'] or v[1] == 0 or (v[1] == -2 and povtor_404):
-            zminy.append(r)
-    return zminy
+        vb = vidbytok(r)
+        if v is None:
+            pr['новий'] += 1
+        elif v['status'] != r['status']:
+            pr['змінено статус'] += 1
+        elif v['vidbytok'] and v['vidbytok'] != vb:
+            pr['змінено метадані (номер справи, дата, адреса тексту)'] += 1
+        elif not v['vidbytok'] and (v['k'] not in (E.case_key(r['cause_num']), E.case_key_v1(r['cause_num']))
+                                    or (v['data'] or '') != r['adjudication_date'][:10] or v['rik'] != rik_doc(r)):
+            pr['змінено метадані (номер справи, дата) — реліз без відбитків'] += 1
+        elif v['tekst'] == 0:
+            pr['повтор невдалого завантаження'] += 1
+        elif v['tekst'] == -2 and povtor_404:
+            pr['повтор 404'] += 1
+        elif (zvirka_tyzhden is not None and v['tekst'] == 1
+              and int(r['doc_id']) % ZVIRKA_CHASTKA == zvirka_tyzhden % ZVIRKA_CHASTKA):
+            pr['щотижнева звірка вмісту'] += 1
+        else:
+            if not v['vidbytok']:
+                tilky[r['doc_id']] = vb
+            continue
+        zminy.append(r)
+    return zminy, tilky, pr
 
 
 def cmd_dorakhunok(a):
@@ -419,25 +501,53 @@ def cmd_dorakhunok(a):
     try:
         con = duckdb.connect()
         rows, dzh = vybirka(roky, a.sudy, tmp)
-        vidomi = {}
+        vidomi, dvichi = {}, set()
         for p in glob.glob(os.path.join(out, 'dok_*.parquet')):
-            for doc_id, status, tekst in con.execute(f"SELECT doc_id, status, tekst FROM read_parquet('{p}')").fetchall():
-                vidomi[str(doc_id)] = (str(status) if status is not None else '', tekst)
-        povtor_404 = a.povtoryty_404 or E.kyiv_now().weekday() == POVTOR_404_DEN
-        zminy = potribni_zminy(rows, vidomi, povtor_404)
-        log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v[1] == -2)} — '
+            rik_f = int(re.search(r'dok_(\d{4})', p).group(1))
+            sel = stari_kolonky(con, p, ['doc_id', 'status', 'tekst', 'vidbytok', 'k', 'adjudication_date', 'tekst_sha'])
+            for doc_id, status, tekst, vb, k, data, sha in con.execute(f"SELECT {sel} FROM read_parquet('{p}')").fetchall():
+                if str(doc_id) in vidomi:
+                    dvichi.add(str(doc_id))
+                vidomi[str(doc_id)] = {'status': str(status) if status is not None else '', 'tekst': tekst, 'rik': rik_f,
+                                       'vidbytok': vb, 'k': k, 'data': str(data or '')[:10], 'sha': sha,
+                                       'roky': vidomi.get(str(doc_id), {}).get('roky', []) + [rik_f]}
+        sjogodni = E.kyiv_now()
+        povtor_404 = a.povtoryty_404 or sjogodni.weekday() == POVTOR_404_DEN
+        tyzhden = sjogodni.isocalendar()[1] if (a.zvirka_vmistu or sjogodni.weekday() == POVTOR_404_DEN) else None
+        zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, tyzhden)
+        log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v["tekst"] == -2)} — '
             + ('повторюються сьогодні' if povtor_404 else 'сьогодні не повторюються (щонеділі або --povtoryty-404)'))
+        if tyzhden is not None:
+            log(f'Звірка вмісту (тиждень {tyzhden}): частина {tyzhden % ZVIRKA_CHASTKA} з {ZVIRKA_CHASTKA} — '
+                f'{prychyny.get("щотижнева звірка вмісту", 0)} документів')
+        # документ у кількох роках покажчика (до 1.3.0 перенесення між роками лишало старий рядок) — наново, в один рік
+        z_id = {r['doc_id'] for r in zminy}
+        for r in rows:
+            if r['doc_id'] in dvichi and r['doc_id'] not in z_id:
+                zminy.append(r)
+                prychyny['документ у кількох роках покажчика'] += 1
         if a.limit:
             zminy = zminy[:a.limit]
-        nomeriv_rokiv = sorted({rik_doc(r) for r in zminy})
+        # 1.3.0 (№ 9): рядки змінених документів прибираються з УСІХ років, де вони були (перенесення між роками)
+        z_id = {r['doc_id'] for r in zminy}
+        stari_roky = {}
+        for i in z_id:
+            for rk in vidomi.get(i, {}).get('roky', []):
+                stari_roky.setdefault(rk, set()).add(i)
+        if dvichi:
+            log(f'УВАГА: {len(dvichi)} документів були в кількох роках покажчика — переобробляються й лишаються в одному')
+        nomeriv_rokiv = sorted({rik_doc(r) for r in zminy} | set(stari_roky))
         log(f'Дорахунок: метаданих {len(rows)}, відомих {len(vidomi)}, нових чи змінених {len(zminy)} '
-            f'(роки {nomeriv_rokiv})')
+            f'(роки {nomeriv_rokiv}); причини: ' + ('; '.join(f'{k} — {v}' for k, v in prychyny.most_common()) or 'немає')
+            + (f'; відбиток лише записано (реліз без відбитків, без завантаження): {len(tilky_vb)}' if tilky_vb else ''))
         res = Zbir(a.threads).obrobyty(zminy)
+        zmineno_vmist = sum(1 for r in zminy if (vidomi.get(r['doc_id']) or {}).get('sha')
+                            and len(res.get(r['doc_id'], ())) > 3 and res[r['doc_id']][3] != vidomi[r['doc_id']]['sha'])
         zbirky = dict(stary.get('zbirky_rokiv', {}))
         for rik in nomeriv_rokiv:
             rr = [r for r in zminy if rik_doc(r) == rik]
             pary, opysky, dok = ryadky(rr, res)
-            ids = [r['doc_id'] for r in rr]
+            ids = sorted({r['doc_id'] for r in rr} | stari_roky.get(rik, set()))
             for nazva, kol, data in (('pary', PARY_KOL, pary), ('opysky', OPYSKY_KOL, opysky), ('dok', DOK_KOL, dok)):
                 f = os.path.join(tmp, f'{nazva}.tsv')
                 zapys_tsv(f, kol, data)
@@ -446,8 +556,23 @@ def cmd_dorakhunok(a):
             if str(rik) not in zbirky:
                 zbirky[str(rik)] = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
             log(f'  {rik}: документів {len(dok)}, пар {len(pary)}, описок {len(opysky)}')
+        tilky_vb = {i: v for i, v in tilky_vb.items() if i not in z_id}
+        for rik in sorted({vidomi[i]['rik'] for i in tilky_vb}):
+            doplnyty_vidbytky(con, out, rik, {i: v for i, v in tilky_vb.items() if vidomi[i]['rik'] == rik})
+        rows_id = {r['doc_id'] for r in rows}
+        ne_v_metadanykh = sorted(i for i in vidomi if i not in rows_id)
+        if ne_v_metadanykh:
+            log(f'УВАГА: {len(ne_v_metadanykh)} документів покажчика немає в поточних метаданих — не вилучено '
+                f'(зникнення підтверджується лише повним зрізом), перелік — ne_v_metadanykh в erdr.json')
         ch = opys(out, a.sudy, {**stary.get('dzherela_metadanykh', {}), **dzh}, 'dorakhunok', zbirky)
-        ch['zmin'] = len(zminy)
+        ch['zmin'] = len(zminy) + len(tilky_vb)
+        ch['vidbytky_vid'] = stary.get('vidbytky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if tilky_vb or zminy else None)
+        ch['zvirka_vmistu'] = dict(stary.get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
+        if tyzhden is not None:
+            ch['zvirka_vmistu'].update(ostannia=E.kyiv_now().strftime('%Y-%m-%d'), tyzhden=tyzhden,
+                                       perevireno=prychyny.get('щотижнева звірка вмісту', 0), zmineno_vmist=zmineno_vmist)
+        ch['prychyny_zmin'] = dict(prychyny)
+        ch['ne_v_metadanykh'] = {'kilkist': len(ne_v_metadanykh), 'doc_id': ne_v_metadanykh[:200]}
         json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         with open(os.path.join(out, '.zmin'), 'w') as f:
             f.write(str(len(zminy)))
@@ -475,8 +600,14 @@ def cmd_perevir(a):
         syroty = con.execute(f"SELECT count(*) FROM read_parquet('{f['pary']}') p WHERE doc_id NOT IN "
                              f"(SELECT doc_id FROM read_parquet('{f['dok']}') WHERE tekst = 1)").fetchone()[0]
         inshyi = con.execute(f"SELECT count(*) FROM read_parquet('{f['dok']}') WHERE year(adjudication_date) <> {rik}").fetchone()[0]
+        # 1.3.0 (№ 9): той самий doc_id в іншому році покажчика (перенесення між роками без прибирання)
+        inshi_dok = [os.path.join(d, f'dok_{r}.parquet') for r in ch['roky'] if r != rik
+                     and os.path.exists(os.path.join(d, f'dok_{r}.parquet'))]
+        if inshi_dok:
+            inshyi += con.execute(f"SELECT count(*) FROM read_parquet('{f['dok']}') WHERE doc_id IN (SELECT doc_id FROM "
+                                  f"read_parquet([{', '.join(repr(x) for x in inshi_dok)}]))").fetchone()[0]
         for nazva, v in (('повтори doc_id у dok', povt), ('повтори пар', povt_p),
-                         ('пари без документа з текстом', syroty), ('документи іншого року', inshyi)):
+                         ('пари без документа з текстом', syroty), ('документи іншого року (чи doc_id в іншому році)', inshyi)):
             if v:
                 pomylky.append(f'{rik}: {nazva} — {v}')
         k = ch['kilkist'][str(rik)]
@@ -534,6 +665,9 @@ def cmd_publikuj(a):
     meta = {'format': FORMAT, 'repo': a.repo, 'tag': tag, 'zibrano': ch['zibrano'], 'perevireno': ch['zibrano'],
             'sudy': ch['sudy'],
             'vyd': ch['vyd'], 'roky': ch['roky'], 'kilkist': ch['kilkist'], 'lantsiuh': a.lantsiuh or '',
+            # 1.3.0 (№ 9, 10): відбитки метаданих, звірка вмісту, ключ справи, документи поза метаданими
+            **{k: ch[k] for k in ('vidbytky_vid', 'zvirka_vmistu', 'kliuch_versiia', 'prychyny_zmin') if k in ch},
+            **({'ne_v_metadanykh': ch['ne_v_metadanykh']['kilkist']} if 'ne_v_metadanykh' in ch else {}),
             'files': {**ch['files'], 'erdr.json': {'bytes': os.path.getsize(os.path.join(d, 'erdr.json')),
                                                     'sha256': sha256(os.path.join(d, 'erdr.json'))}}}
     if a.lokalno:
@@ -626,6 +760,8 @@ def main():
         p.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
     for p in (z, dr):
         p.add_argument('--limit', type=int, help='лише перші N документів (перевірка)')
+    dr.add_argument('--zvirka-vmistu', action='store_true', help='1.3.0: провести щотижневу звірку вмісту сьогодні '
+                    '(типово — у день повтору 404)')
     dr.add_argument('--povtoryty-404', action='store_true', help='повторити й документи без файла на сервері (404), '
                     'не чекаючи неділі')
     p = sp.add_parser('perevir')

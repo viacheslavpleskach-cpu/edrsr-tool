@@ -133,11 +133,10 @@ class ErdrTests(unittest.TestCase):
             rows = [['1', '757/1/25-к', '2025-01-01'], ['2', '757/2/25-к', '2025-01-02'], ['3', '757/3/25-к', '2025-01-03']]
             with open(os.path.join(d, 'v.tsv'), 'w', encoding='utf-8') as f:
                 f.write(tsv([cols] + [r + ['Суд', 'Суддя', 'Ухвала', 'u'] for r in rows]))
-            os.makedirs(os.path.join(d, 't'))
-            for i, t in (('1', 'провадження № 12024000000000994'), ('2', 'ЄРДР № 12024000000000994'),
-                         ('3', 'кримінального провадження № 420120000000000016')):
-                with open(os.path.join(d, 't', i + '.txt'), 'w', encoding='utf-8') as f:
-                    f.write(t)
+            # 4.5.0 (аудит № 12): тексти — з маніфестом (як після texts)
+            E.zberehty_teksty(os.path.join(d, 't'), [({'doc_id': i}, t) for i, t in (
+                ('1', 'провадження № 12024000000000994'), ('2', 'ЄРДР № 12024000000000994'),
+                ('3', 'кримінального провадження № 420120000000000016'))])
             r = subprocess.run([sys.executable, '-I', SCRIPT, 'erdr', '--in', 'v.tsv', '--dir', 't', '--out', 'e.tsv'],
                                cwd=d, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -179,9 +178,7 @@ class Erdr415Tests(unittest.TestCase):
             teksty = {'1': 'провадження № 12024000000001589', '2': 'ЄРДР № 12024000000001589',
                       '3': 'провадження № 42023000000000249; у провадженні № 423023000000000249 (описка)'}
             teksty.update({str(10 + i): f'провадження № {masovyi}' for i in range(E.MASOVYI + 1)})
-            for i, t in teksty.items():
-                with open(os.path.join(d, 't', i + '.txt'), 'w', encoding='utf-8') as f:
-                    f.write(t)
+            E.zberehty_teksty(os.path.join(d, 't'), [({'doc_id': i}, t) for i, t in teksty.items()])   # 4.5.0: з маніфестом
 
             def zapusk(*dod):
                 r = subprocess.run([sys.executable, '-I', SCRIPT, 'erdr', '--in', 'v.tsv', '--dir', 't', '--out', 'e.tsv',
@@ -318,9 +315,9 @@ class CliTests(Base):
         self.run_cli('meta', '--case', '757/28368/24-к', '--include-removed', '--out', 'rep.tsv')
         env = dict(os.environ, EDRSR_CACHE=self.cache)
         tdir = os.path.join(self.work, 'texts')
-        os.makedirs(tdir, exist_ok=True)
-        with open(os.path.join(tdir, '120000001.txt'), 'w', encoding='utf-8') as f:
-            f.write('коротко')
+        with open(os.path.join(self.work, 'rep.tsv'), encoding='utf-8') as f:     # 4.5.0: текст — з маніфестом
+            r1 = [r for r in csv.DictReader(f, delimiter='\t') if r['doc_id'] == '120000001'][0]
+        E.zberehty_teksty(tdir, [(r1, 'коротко')])
         r = subprocess.run([sys.executable, '-I', SCRIPT, 'report', '--in', 'rep.tsv', '--dir', 'texts', '--xlsx', 'rep.xlsx'],
                            cwd=self.work, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.0.2 (20.12.2026; аудит ЄДРСР, раунд 1, № 16 і 31): meta.json
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.1.0 (20.12.2026; аудит ЄДРСР № 10): k і шарди — ключ справи
+версії 2 (edrsr.py 4.5.0: тире нормалізуються), в описі частини — kliuch_versiia: 2; частини, зібрані раніше, edrsr.py
+читає за шардами обох ключів до перебудови. 1.0.2 (20.12.2026; аудит ЄДРСР, раунд 1, № 16 і 31): meta.json
 оновлюється з вмісту й SHA одного читання (onovyty_meta) — збій читання, крім підтвердженої відсутності (404),
 перериває оновлення, конфлікт SHA — перечитування й повторне злиття; в описі частини — коміт збирача (zbirach_git)
 і версії залежностей (zalezhnosti).
@@ -36,7 +38,7 @@
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.0.2'
+VERSION = '1.1.0'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -164,6 +166,7 @@ def cmd_build(a):
     ch = {'format': FORMAT, 'chastyna': a.chastyna, 'roky': roky, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'),
           'zibrano_utc': int(time.time()), 'edrsr_indeks': VERSION, 'edrsr': E.VERSION,
           'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dzherela': dzherela,
+          'kliuch_versiia': E.KLIUCH_VERSIIA,   # 1.1.0 (аудит № 10): k і шарди — за ключем справи версії 2
           'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA), **pokhodzhennia(),
           'porozhni': porozhni, 'doc_bloky': doc_bloky, 'novi_vid': vid_novi,
           'novi_do': min(max(ostanni_publ), sjogodni.isoformat()) if ostanni_publ else None}
