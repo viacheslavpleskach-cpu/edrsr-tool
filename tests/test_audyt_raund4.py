@@ -22,6 +22,7 @@
 неї читаються разом. На erdr_indeks.py 1.5.0 / edrsr.py 4.6.0 не проходять.
 """
 import csv, json, os, shutil, sys, tempfile, types, unittest
+os.environ.setdefault('EDRSR_TESTY_FILE', '1')   # edrsr.py 4.6.2 (аудит № 30): file:// — лише в офлайн-тестах
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

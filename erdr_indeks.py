@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.6.0 (20.12.2026; реєстр пропозицій № 222, шлях «без перебудови»): у pary_РРРР —
+Автор: В'ячеслав Плескач. Версія 1.7.0 (20.12.2026; незалежний аудит ЄДРСР № 18, залишок): текст, порожній чи
+коротший за E.MIN_ZNAKIV після перетворення HTML/RTF, — окремий стан tekst = -4 без пар (раніше з нього бралися номери
+як з повноцінного тексту, а відсутність номера виглядала як «номера немає»); такі документи дорахунок повторює раз на
+тиждень, як 404; в erdr.json за роками — neprydatnyi_tekst і bez_nomera (текст придатний, номера ЄРДР у ньому немає).
+Версія 1.6.0 (20.12.2026; реєстр пропозицій № 222, шлях «без перебудови»): у pary_РРРР —
 zviazok (номер провадження акта / згадка іншого провадження / без контексту ЄРДР — edrsr.erdr_analiz), у dok_РРРР —
 publikatsiia (povna / skorochena / ne_vstanovleno — edrsr.vyd_publikatsii) і prydatnist_motyvy (tak / ni /
 ne_vstanovleno); числа зі стороннім контекстом («рахунок», «договір») — в описки, а не в пари. Нові й змінені
@@ -46,7 +50,8 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   dok_РРРР.parquet     — облік документів: doc_id, k, court_code, adjudication_date, date_publ, status, tekst
                          (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу (status 0; до 1.4.0 —
                          також документи без адреси тексту), -3 — у метаданих немає адреси тексту, документ не вилучено (з 1.4.0),
-                         -2 — на сервері текстів файлу немає (404; з 1.1.0)),
+                         -2 — на сервері текстів файлу немає (404; з 1.1.0); -3 — не вилучено, адреси тексту немає
+                         (1.4.0); -4 — текст порожній чи закороткий після перетворення (1.7.0)),
                          nomeriv; з 1.3.0 — vidbytok, tekst_sha, vmist_pereviryv (у релізах до 1.3.0 цих колонок немає);
   erdr.json            — опис: суди, роки, кількість, джерело метаданих, файли з sha256.
 Тексти в покажчик не потрапляють (читаються й одразу відкидаються).
@@ -76,7 +81,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.6.0'
+VERSION = '1.7.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -252,6 +257,8 @@ class Zbir:
             tx, err = self.tekst(r['doc_url'])
             if tx is None:
                 return r['doc_id'], (-2 if err == 'HTTP 404' else 0, {}, []), err
+            if len(re.sub(r'\s+', ' ', tx).strip()) < E.MIN_ZNAKIV:   # 1.7.0 (аудит № 18): порожній чи обрізаний після HTML/RTF
+                return r['doc_id'], (-4, {}, [], tekst_sha(tx)), ''
             nomery, opysky = rozbir(tx, r.get('adjudication_date'))
             nomery, opysky, dod = oznaky(tx, r.get('adjudication_date'), nomery, opysky)
             return r['doc_id'], (1, nomery, opysky, tekst_sha(tx), dod), ''
@@ -441,14 +448,16 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
                         f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL), count(*) FILTER (WHERE tekst = -3), "
                         f"count(*) FILTER (WHERE tekst = 1 AND publikatsiia IS NOT NULL), "
                         f"count(*) FILTER (WHERE tekst = 1 AND publikatsiia IS NULL), "
-                        f"count(*) FILTER (WHERE publikatsiia = 'skorochena') "
+                        f"count(*) FILTER (WHERE publikatsiia = 'skorochena'), "
+                        f"count(*) FILTER (WHERE tekst = -4), count(*) FILTER (WHERE tekst = 1 AND nomeriv = 0) "
                         f"FROM (SELECT {stari_kolonky(con, p, DOK_KOL)} FROM read_parquet('{p}'))").fetchone()
         pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
         kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], nemaie_failu=d[5],
                               vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1],
                               bez_vidbytka=d[6], bez_hesha_tekstu=d[7],       # 1.3.0 (№ 9)
                               bez_adresy=d[8],                                # 1.4.0 (№ 18): не вилучено, адреси тексту немає
-                              z_oznakamy=d[9], bez_oznak=d[10], skorocheni=d[11])   # 1.6.0 (№ 222)
+                              z_oznakamy=d[9], bez_oznak=d[10], skorocheni=d[11],   # 1.6.0 (№ 222)
+                              neprydatnyi_tekst=d[12], bez_nomera=d[13])           # 1.7.0 (аудит № 18)
     imena = {}
     for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
         rik = re.search(r'dok_(\d{4})', p).group(1)
@@ -521,8 +530,8 @@ def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
             pr['змінено метадані (номер справи, дата) — реліз без відбитків'] += 1
         elif v['tekst'] == 0:
             pr['повтор невдалого завантаження'] += 1
-        elif v['tekst'] == -2 and povtor_404:
-            pr['повтор 404'] += 1
+        elif v['tekst'] in (-2, -4) and povtor_404:     # 1.7.0: непридатний текст — повтор раз на тиждень, як 404
+            pr['повтор 404' if v['tekst'] == -2 else 'повтор непридатного тексту'] += 1
         elif (zvirka_tyzhden is not None and v['tekst'] == 1
               and int(r['doc_id']) % ZVIRKA_CHASTKA == zvirka_tyzhden % ZVIRKA_CHASTKA):
             pr['щотижнева звірка вмісту'] += 1

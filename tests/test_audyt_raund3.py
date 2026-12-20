@@ -26,6 +26,7 @@ bez_adresy). На edrsr.py 4.2.1 / erdr_indeks.py 1.2.1 не проходять,
 На edrsr.py 4.4.0 тести не проходять, на 4.5.0 — проходять.
 """
 import csv, json, os, pathlib, shutil, sys, tempfile, types, unittest
+os.environ.setdefault('EDRSR_TESTY_FILE', '1')   # edrsr.py 4.6.2 (аудит № 30): file:// — лише в офлайн-тестах
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -317,7 +318,8 @@ class Erdr9(unittest.TestCase):
 
         def tekst(_, url):
             self.zavantazheno.append(url)
-            return teksty[url], ''
+            # erdr_indeks.py 1.7.0 (аудит № 18): текст коротший за 300 знаків — «непридатний»; фікстури — повного обсягу
+            return (teksty[url] + ' ' + 'Текст ухвали суду у кримінальному провадженні. ' * 8) if teksty[url] else teksty[url], ''
         a = types.SimpleNamespace(out=out, baza=os.path.join(self.d, f'ix{self.n - 1}') if self.n > 1 else 'none',
                                   repo='t/t', sudy='4910', threads=2, limit=None, roky='2024-2025',
                                   povtoryty_404=False, zvirka_vmistu=zvirka)

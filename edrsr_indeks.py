@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.1.0 (20.12.2026; аудит ЄДРСР № 10): k і шарди — ключ справи
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.2.0 (20.12.2026; аудит ЄДРСР № 16, залишок): perevir звіряє три
+представлення частини за відбитком усіх полів, а не лише за кількістю (sprava_* ↔ sud_* за роками, doc_* ↔ sprava_*,
+novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* та день оприлюднення у файлах novi_*. 1.1.0 (20.12.2026; аудит ЄДРСР № 10): k і шарди — ключ справи
 версії 2 (edrsr.py 4.5.0: тире нормалізуються), в описі частини — kliuch_versiia: 2; частини, зібрані раніше, edrsr.py
 читає за шардами обох ключів до перебудови. 1.0.2 (20.12.2026; аудит ЄДРСР, раунд 1, № 16 і 31): meta.json
 оновлюється з вмісту й SHA одного читання (onovyty_meta) — збій читання, крім підтвердженої відсутності (404),
@@ -25,7 +27,8 @@
 Команди:
   build     --chastyna arkhiv|potochna --out ТЕКА [--roky 2006-2024] [--local ТЕКА] [--dzherelo auto|dsa|portal]
             [--memory 4GB] [--temp ТЕКА] [--novi-dniv 30]
-  perevir   --dir ТЕКА                       — кількість за роками, повтори doc_id, наявність і sha256 файлів
+  perevir   --dir ТЕКА                       — кількість за роками, повтори doc_id, наявність і sha256 файлів;
+                                               з 1.2.0 — відбитки полів трьох представлень і маршрутизація
   publikuj  --dir ТЕКА --repo ВЛАСНИК/РЕПО   — реліз з файлами частини + meta.json у main; старі релізи частини
             [--zalyshyty 2] [--lokalno ТЕКА] — видаляються (лишається --zalyshyty); --lokalno — «публікація» в теку
                                                (для тестів і перевірки на ПК без GitHub)
@@ -38,7 +41,7 @@
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -197,6 +200,58 @@ def pokhodzhennia():
 
 
 # ---------------------------------------------------------------- perevir
+def zvirka_predstavlen(con, d, ch):
+    """1.2.0 (аудит ЄДРСР № 16): двостороння звірка трьох представлень частини за відбитком полів, а не лише за
+    кількістю: sprava_* і sud_* — той самий набір рядків з тими самими значеннями всіх полів (за роком: кількість,
+    XOR і сума відбитків — порядок рядків не важить, пам'ять стала); doc_* — та сама множина (doc_id, k, archive_year),
+    що й у sprava_*; маршрутизація sud_* (court_code % grup) і doc_* (doc_id // doc_krok); novi_* — ті самі рядки,
+    що й у sprava_* з датою оприлюднення від novi_vid, файл дня — за датою оприлюднення. Повертає перелік помилок."""
+    pom = []
+    def koly(pat):
+        return [r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{d}/{pat}', union_by_name=true)").fetchall()]
+    ks, kd = koly('sprava_*.parquet'), koly('sud_*.parquet')
+    if set(ks) != set(kd):
+        pom.append(f"sprava і sud мають різні колонки: {sorted(set(ks) ^ set(kd))}")
+        return pom
+    def vidbytok(cols):                 # hash() DuckDB — 64 біти, NULL відрізняється від порожнього рядка
+        return 'hash(' + ', '.join(f'CAST("{c}" AS VARCHAR)' for c in sorted(cols)) + ')'
+    def agr(pat, cols, de='1=1'):
+        h = vidbytok(cols)
+        return {r[0]: r[1:] for r in con.execute(
+            f"SELECT archive_year, count(*), bit_xor(h), sum(h >> 20) FROM (SELECT archive_year, {h} AS h "
+            f"FROM read_parquet('{d}/{pat}', union_by_name=true) WHERE {de}) GROUP BY 1").fetchall()}
+    a_s, a_d = agr('sprava_*.parquet', ks), agr('sud_*.parquet', ks)
+    for y in sorted(set(a_s) | set(a_d)):
+        if a_s.get(y) != a_d.get(y):
+            pom.append(f'рік {y}: рядки sprava_* і sud_* різняться за значеннями полів (відбитки не збігаються)')
+    a_doc, a_sk = agr('doc_*.parquet', ['doc_id', 'k', 'archive_year']), agr('sprava_*.parquet', ['doc_id', 'k', 'archive_year'])
+    for y in sorted(set(a_doc) | set(a_sk)):
+        if a_doc.get(y) != a_sk.get(y):
+            pom.append(f'рік {y}: покажчик doc_* не збігається з sprava_* (doc_id, ключ справи, рік)')
+    bad = con.execute(f"SELECT count(*) FROM read_parquet('{d}/sud_*.parquet', filename=true) WHERE "
+                      f"coalesce((TRY_CAST(court_code AS INT) % {ch['grup']}) <> CAST(regexp_extract(filename, 'sud_(\\d+)', 1) AS INT), true)").fetchone()[0]
+    if bad:
+        pom.append(f'sud: {bad} записів у чужій групі суду')
+    bad = con.execute(f"SELECT count(*) FROM read_parquet('{d}/doc_*.parquet', filename=true) WHERE "
+                      f"coalesce((TRY_CAST(doc_id AS BIGINT) // {ch.get('doc_krok', DOC_KROK)}) <> CAST(regexp_extract(filename, 'doc_(\\d+)', 1) AS BIGINT), true)").fetchone()[0]
+    if bad:
+        pom.append(f'doc: {bad} записів у чужому блоці doc_id')
+    novi = glob.glob(os.path.join(d, 'novi_*.parquet'))
+    if ch.get('novi_vid'):
+        de = f"substr(date_publ,1,10) >= '{ch['novi_vid']}'"
+        a_n = agr('novi_*.parquet', ks) if novi else {}
+        a_sn = agr('sprava_*.parquet', ks, de)
+        for y in sorted(set(a_n) | set(a_sn)):
+            if a_n.get(y) != a_sn.get(y):
+                pom.append(f'рік {y}: novi_* не збігаються з документами sprava_*, оприлюдненими від {ch["novi_vid"]}')
+        if novi:
+            bad = con.execute(f"SELECT count(*) FROM read_parquet('{d}/novi_*.parquet', filename=true) WHERE "
+                              f"substr(date_publ,1,10) <> regexp_extract(filename, 'novi_(\\d{{4}}-\\d\\d-\\d\\d)', 1)").fetchone()[0]
+            if bad:
+                pom.append(f'novi: {bad} документів у файлі не свого дня оприлюднення')
+    return pom
+
+
 def cmd_perevir(a):
     duckdb = E.need('duckdb')
     d = os.path.abspath(a.dir)
@@ -229,6 +284,7 @@ def cmd_perevir(a):
                       f"CAST(regexp_extract(filename, 'sprava_(\\d+)', 1) AS INT)").fetchone()[0]
     if bad:
         pomylky.append(f'sprava: {bad} записів у чужому шарді')
+    pomylky += zvirka_predstavlen(con, d, ch)
     if pomylky:
         log('ПОМИЛКИ:\n  ' + '\n  '.join(pomylky))
         sys.exit(1)

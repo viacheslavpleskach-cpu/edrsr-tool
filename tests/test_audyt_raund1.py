@@ -5,6 +5,7 @@
 проходять (порівняння «до / після» — у відповіді аудитору). Без мережі: фікстури — у тимчасових теках.
 """
 import csv, glob, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest
+os.environ.setdefault('EDRSR_TESTY_FILE', '1')   # edrsr.py 4.6.2 (аудит № 30): file:// — лише в офлайн-тестах
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

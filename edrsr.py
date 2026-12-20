@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.6.1 (20.12.2026; реєстр пропозицій № 222): erdr без --in читає з покажчика тип
+Автор: В'ячеслав Плескач. Версія 4.6.2 (20.12.2026; незалежний аудит ЄДРСР, п'ята черга, № 30): вміст вхідного TSV — лише
+дані: рядок із нецифровим doc_id (ім'я файла тексту) відкидається, doc_url поза od.reyestr.court.gov.ua (інший вузол,
+file://, облікові дані чи нестандартний порт в адресі) не завантажується, web_url поза reyestr.court.gov.ua не стає
+посиланням — з попередженням і переліком у межах перевірки (vidkhyleno_vkhid); значення з даних, що починаються з «=»,
+записуються в Excel як текст, а не формула. № 18 (залишок): erdr без --in — документи покажчика з непридатним після
+перетворення текстом (збирач erdr_indeks.py 1.7.0: tekst = -4) — окремим попередженням; у межах перевірки —
+neprydatnyi_tekst і z_tekstom_bez_nomera (для старих описів — «невідомо»). Версія 4.6.1 (20.12.2026; реєстр пропозицій № 222): erdr без --in читає з покажчика тип
 зв'язку (колонка zviazok: номер провадження акта / згадка / без контексту) і тип публікації документа (збирач
 erdr_indeks.py 1.6.0+; роки читаються з union_by_name — старі файли без колонок); пари, зібрані раніше, — «невідомо»
 з попередженням (заповнюються щотижневою звіркою вмісту, повний цикл — 13 тижнів).
@@ -162,7 +168,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.6.1'
+VERSION = '4.6.2'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -2079,9 +2085,59 @@ def teksty_dijsni(d, rows):
 
 
 # ---------------------------------------------------------------- texts
-def read_tsv(path):
+TEXT_HOSTY = {'od.reyestr.court.gov.ua'}          # 4.6.2 (аудит № 30): звідки дозволено брати тексти
+WEB_HOSTY = {'reyestr.court.gov.ua'}             # і куди можуть вести посилання в Excel
+
+
+def adresa_dozvolena(u, hosty):
+    """4.6.2 (аудит ЄДРСР № 30): адреса з вхідного TSV — лише http(s) на дозволений вузол, без облікових даних і
+    нестандартного порту. file:// — лише в офлайн-тестах (EDRSR_TESTY_FILE=1)."""
+    try:
+        p = urllib.parse.urlsplit((u or '').strip())
+        port = p.port
+    except ValueError:
+        return False
+    if p.scheme == 'file':
+        return os.environ.get('EDRSR_TESTY_FILE') == '1'
+    return (p.scheme in ('https', 'http') and (p.hostname or '').lower() in hosty and not p.username and not p.password
+            and port in (None, 80, 443))
+
+
+def read_tsv(path, dani=True):
+    """Вхідна вибірка. 4.6.2 (аудит ЄДРСР № 30): вміст TSV — лише дані. Якщо є колонка doc_id: рядок із нецифровим
+    doc_id (його беруть за ім'я файла тексту) відкидається; doc_url поза od.reyestr.court.gov.ua і web_url поза
+    reyestr.court.gov.ua прибираються з рядка (текст не завантажується, посилання не ставиться). Кожне відхилення —
+    у попередженні й межах перевірки (vidkhyleno_vkhid), з doc_id."""
     with open(path, encoding='utf-8', newline='') as f:
-        return list(csv.DictReader(f, delimiter='\t'))
+        rows = list(csv.DictReader(f, delimiter='\t'))
+    if not dani or not rows or 'doc_id' not in rows[0]:
+        return rows
+    ok, vidkh = [], []
+    for r in rows:
+        d = (r.get('doc_id') or '').strip()
+        if not re.fullmatch(r'\d{1,12}', d):
+            vidkh.append(f'{d[:40]!r}: doc_id не число — рядок відкинуто'); continue
+        r['doc_id'] = d
+        if r.get('doc_url') and not adresa_dozvolena(r['doc_url'], TEXT_HOSTY):
+            vidkh.append(f'{d}: адреса тексту поза od.reyestr.court.gov.ua — не завантажується'); r['doc_url'] = ''
+        if r.get('web_url') and not adresa_dozvolena(r['web_url'], WEB_HOSTY):
+            vidkh.append(f'{d}: посилання поза reyestr.court.gov.ua — прибрано'); r['web_url'] = ''
+        ok.append(r)
+    if vidkh:
+        uvaga(f'{os.path.basename(path)}: {len(vidkh)} відхилень вхідних даних (doc_id не число, адреса поза реєстром) — '
+              + '; '.join(vidkh[:5]) + (' …' if len(vidkh) > 5 else ''))
+        for v in vidkh[:500]:
+            mezha('vidkhyleno_vkhid', v, dodaty=True)
+    return ok
+
+
+def tekst_bez_formul(wb):
+    """4.6.2 (аудит № 30): значення з даних, що починаються з «=», — текст, а не формула Excel (скрипт формул не пише)."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith('='):
+                    c.data_type = 's'
 
 
 def html_to_text(raw):
@@ -2570,6 +2626,7 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         s.column_dimensions['B'].width = 80
     wb.properties.creator = AUTHOR
     wb.properties.title = 'Реєстр судових рішень (ЄДРСР)'
+    tekst_bez_formul(wb)
     tmp = f'{path}.{os.getpid()}.tmp.xlsx'                 # 4.5.0 (№ 12): атомарна заміна
     try:
         wb.save(tmp)
@@ -2693,7 +2750,7 @@ def cmd_all(a):
     if stari:
         log(f'Прибрано результати попереднього запуску: {", ".join(stari)}')
     cmd_meta(a)
-    n = len(read_tsv(a.out)) if os.path.exists(a.out) else 0
+    n = len(read_tsv(a.out, dani=False)) if os.path.exists(a.out) else 0
     if not n:
         return
     a.inp, a.dir = a.out, a.name + '_texts'
@@ -2938,6 +2995,7 @@ def cmd_zatrymka(a):
         for wsx in wb.worksheets:
             wsx.freeze_panes = 'A2'
         wb.properties.creator = AUTHOR
+        tekst_bez_formul(wb)
         wb.save(xlsx)
     except ImportError:
         xlsx = None
@@ -3381,6 +3439,12 @@ def cmd_erdr_ix(a):
                   f'номери ЄРДР не охоплено')
     else:
         bez_adr = None
+    # 4.6.2 (аудит № 18, залишок): непридатний після перетворення текст (збирач 1.7.0+) і документи з текстом без номера
+    neprydatni = sum(x.get('neprydatnyi_tekst', 0) for x in k_) if any('neprydatnyi_tekst' in x for x in k_) else None
+    bez_nomera = sum(x.get('bez_nomera', 0) for x in k_) if any('bez_nomera' in x for x in k_) else None
+    if neprydatni:
+        uvaga(f'у покажчику ЄРДР {neprydatni} документів мають порожній чи закороткий текст після перетворення — їхні номери '
+              f'ЄРДР не охоплено (не «номера немає»)')
     # 4.5.0 (аудит № 9): чи відстежено зміни метаданих і виправлення текстів після збору документа
     vv, zv = meta.get('vidbytky_vid'), meta.get('zvirka_vmistu') or {}
     if not vv:
@@ -3394,6 +3458,8 @@ def cmd_erdr_ix(a):
                               'ne_zavantazheno': ne_zav, 'nemaie_failu_404': bez_failu,
                               'vylucheno': vyl, 'bez_adresy_tekstu': bez_adr if bez_adr is not None else
                               'невідомо (опис старої схеми: входять у «вилучено»)',
+                              'neprydatnyi_tekst': neprydatni if neprydatni is not None else 'невідомо (збирач до 1.7.0)',
+                              'z_tekstom_bez_nomera': bez_nomera if bez_nomera is not None else 'невідомо (збирач до 1.7.0)',
                               'sudy': list(meta.get('sudy', {})), 'roky': meta.get('roky'), 'zminy_pislia_zboru': zminy,
                               'ne_v_metadanykh': meta.get('ne_v_metadanykh')})
     uvaga(f"покажчик ЄРДР охоплює лише суди: {sudy}; {meta['vyd']}; ухвалені {meta['roky'][0]}–{meta['roky'][-1]} рр.; "
