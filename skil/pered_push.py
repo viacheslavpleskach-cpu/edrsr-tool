@@ -8,6 +8,7 @@
   python3 -I skil/pered_push.py pochatok     # одразу після clone, до змін: запам'ятати, від якого main почато роботу
   python3 -I skil/pered_push.py              # перед push (після commit); те саме, що `perevirka`
   python3 -I skil/pered_push.py --testy      # те саме + офлайн-тести tests/ (unittest)
+  python3 -I skil/pered_push.py procesy      # лише перевірка процесів .github/workflows (крок 6), без git
 
 Що робить `perevirka` (сам нічого не відправляє — push лишається окремою дією з підтвердженням власника):
   1. Робоча тека чиста (усе закомічено), гілка відстежує origin/main.
@@ -22,6 +23,9 @@
      доповнюється (--amend, лише свій ненадісланий коміт). Потім `versiia.py --perevirka origin/main` і перевірка,
      що номер нової версії є в журналі рівно в одному записі.
   5. Автор кожного ненадісланого коміту — В'ячеслав Плескач.
+  6. Процеси GitHub Actions (1.3): кожен .github/workflows/*.yml розбирається як YAML, команди кроків `run` з оболонкою
+     bash/sh — `bash -n`, з оболонкою python — compile(); вирази ${{ … }} перед перевіркою замінюються заглушкою
+     (GitHub підставляє їх до запуску оболонки). Нічого не виконується. Помилка — код 1 з переліком кроків.
 Коди: 0 — можна push; 1 — виправне (автор, версія, журнал); 2 — зупинитися й показати власнику.
 
 1.1 (19.12.2026): після коду 0 запам'ятовується перевірений HEAD (.git/pered_push_ok). Якщо наступна перевірка в тому
@@ -29,6 +33,10 @@
 стає він: власний попередній push більше не вважається «змінами інших» (раніше — хибний код 2, коли другий коміт того
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
+
+1.3 (20.12.2026): крок 6 — синтаксис команд у файлах процесів GitHub Actions (bash -n, compile для python, заглушки
+замість ${{ … }}), як у .github/perevirka_procesiv.py репозиторію edrsr-indeks (процес «Перевірка процесів», d359aaa):
+помилка в рядку `run` інакше виявляється лише під час запуску процесу після push. Окремо — `procesy`.
 
 1.2 (20.12.2026): у кроці 3 номери версій окремих скриптів (*.py) не порівнюються з main — рядок `VERSION = '…'`
 (також VERSIIA, __version__) і «Версія X.Y.Z (дата)» у тексті скрипта (раніше — хибний код 2, коли два чати по черзі
@@ -40,10 +48,12 @@
 """
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True  # не лишати __pycache__ у клоні
 SKIL = pathlib.Path(__file__).resolve().parent
@@ -60,6 +70,9 @@ RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
 # 1.2: версія окремого скрипта — константа і «Версія X.Y.Z (дата)» у тексті
 RE_SKRYPT_KONST = re.compile(r"(?m)^([ \t]*(?:VERSION|VERSIIA|__version__)[ \t]*=[ \t]*)(['\"])[^'\"\n]*\2")
 RE_SKRYPT_TEKST = re.compile(r"Версія \d+(?:\.\d+){1,2}(?: \(\d{2}\.\d{2}\.\d{4}\))?")
+
+
+VYRAZ = re.compile(r"\$\{\{.*?\}\}", re.S)   # 1.3: вираз GitHub Actions — підставляється до запуску оболонки
 
 
 class Zupynka(Exception):
@@ -309,6 +322,10 @@ def perevirka(testy=False):
         if zapysy != 1:
             raise Zupynka(1, f"Версія {v}: записів у журналі змін — {zapysy}, має бути рівно 1 "
                           f"(«- Плагін {v}. …» чи «- **{v}** …»).")
+    # 6. процеси GitHub Actions (1.3) — до перевірки авторів, щоб виправлення лягло в той самий ненадісланий коміт
+    p6 = krok_procesiv(zminy("origin/main", "HEAD"))
+    if p6:
+        povidomlennia.append(p6)
     # 5. автори
     chuzhi_avtory = [l for l in git("log", "--format=%h|%an|%ae|%s", "origin/main..HEAD").splitlines()
                      if tuple(l.split("|")[1:3]) != AVTOR]
@@ -329,6 +346,85 @@ def perevirka(testy=False):
     print(f"✓ Можна push ({len(komity.splitlines())} коміт(ів) поверх origin/main; плагін {versiia_u('HEAD')}):\n{komity}")
 
 
+def obolonka_kroku(krok, robota, proces):
+    sh = krok.get("shell")
+    for dzherelo in (robota, proces):
+        sh = sh or (((dzherelo or {}).get("defaults") or {}).get("run") or {}).get("shell")
+    return str(sh).split()[0] if sh else "bash"
+
+
+def perevir_bash(kod):
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8") as f:
+        f.write(kod)
+        shliakh = f.name
+    try:
+        r = subprocess.run(["bash", "-n", shliakh], capture_output=True, text=True)
+        return r.returncode == 0, r.stderr.replace(shliakh, "крок").strip()
+    finally:
+        os.unlink(shliakh)
+
+
+def perevir_python(kod):
+    try:
+        compile(kod, "крок", "exec")
+        return True, ""
+    except SyntaxError as e:
+        return False, f"{e.msg}, рядок {e.lineno}"
+
+
+def perevirka_procesiv(korin=None):
+    """1.3 (запис 190 реєстру пропозицій; зразок — .github/perevirka_procesiv.py в edrsr-indeks): (кроків, помилки).
+    Без PyYAML — None замість переліку помилок (перевірку не виконано)."""
+    korin = pathlib.Path(korin or KORIN)
+    faily = sorted(list((korin / ".github" / "workflows").glob("*.yml")) + list((korin / ".github" / "workflows").glob("*.yaml")))
+    if not faily:
+        return 0, []
+    try:
+        import yaml
+    except ImportError:
+        return 0, None
+    pomylky, krokiv = [], 0
+    for fl in faily:
+        nazva_f = fl.relative_to(korin).as_posix()
+        try:
+            proces = yaml.safe_load(fl.read_text(encoding="utf-8"))
+        except yaml.YAMLError as e:
+            pomylky.append(f"{nazva_f}: не розбирається як YAML: {str(e).splitlines()[0]}")
+            continue
+        for nazva_r, robota in ((proces or {}).get("jobs") or {}).items():
+            for i, krok in enumerate((robota or {}).get("steps") or [], 1):
+                if not isinstance(krok, dict) or "run" not in krok:
+                    continue
+                krokiv += 1
+                nazva = krok.get("name") or f"крок {i}"
+                kod = VYRAZ.sub("ZAGLUSHKA", str(krok["run"]))
+                sh = obolonka_kroku(krok, robota, proces)
+                if sh in ("bash", "sh"):
+                    ok, tekst = perevir_bash(kod)
+                elif sh.startswith("python"):
+                    ok, tekst = perevir_python(kod)
+                else:
+                    continue                              # pwsh, cmd тощо — не перевіряються
+                if not ok:
+                    pomylky.append(f"{nazva_f} / {nazva_r} / {nazva}: {tekst}")
+    return krokiv, pomylky
+
+
+def krok_procesiv(svoi_faily):
+    """Крок 6: помилка синтаксису в процесах — код 1; без PyYAML — код 1, лише якщо свої коміти змінюють процеси."""
+    krokiv, pomylky = perevirka_procesiv()
+    if pomylky is None:
+        zmineni = [f for f in svoi_faily if f.startswith(".github/workflows/")]
+        if zmineni:
+            raise Zupynka(1, "Немає пакета PyYAML — процеси .github/workflows не перевірено, а свої коміти їх змінюють: "
+                          + ", ".join(zmineni) + ". Встановити окремою командою: python3 -m pip install pyyaml")
+        return "процеси GitHub Actions не перевірено: немає PyYAML (свої коміти процесів не змінюють)"
+    if pomylky:
+        raise Zupynka(1, "Помилки синтаксису в командах процесів GitHub Actions (bash -n / compile; ${{ … }} — заглушка):\n"
+                      + "\n".join(f"  {p}" for p in pomylky))
+    return f"процеси GitHub Actions: кроків з командами {krokiv}, помилок синтаксису немає" if krokiv else None
+
+
 def versiia_u_robocha():
     return json.loads(V.PLUGIN.read_text(encoding="utf-8"))["version"]
 
@@ -337,6 +433,8 @@ def main(argv):
     try:
         if argv and argv[0] == "pochatok":
             pochatok()
+        elif argv and argv[0] == "procesy":
+            print("✓ " + (krok_procesiv([".github/workflows/"]) or "процесів GitHub Actions немає"))
         elif not argv or argv[0] in ("perevirka", "--testy"):
             perevirka(testy="--testy" in argv)
         else:

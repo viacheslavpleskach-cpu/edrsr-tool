@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.3.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, перша черга): у <out>.pidsumok.json —
+Автор: В'ячеслав Плескач. Версія 4.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, друга черга, № 7): ПІБ судді
+зіставляються з рівнем — точний, скорочений (повне ПІБ проти ініціалів), неповний (лише прізвище чи частина ініціалів:
+«Вовк С.» на запит «Вовк С. В.»); суперечливі ініціали не збігаються, зокрема «Вовк СА» (ініціали великими без крапок
+раніше читалися як слово й давали збіг з «Вовк С. В.»). meta і nove: неповні збіги — кандидати з попередженням і
+полем zbig у suddia_zapysy підсумку; nove — контроль тезок, як у meta. zatrymka: у показники судді — лише точні й
+скорочені збіги; групи суддів — запис у групі, лише якщо збігається з кожним її членом (раніше — з першим); за
+неповного збігу чи неоднозначної групи місце в рейтингу не обчислюється (поля identyfikatsiia, nepovni_zapysy_pib).
+Версія 4.3.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, перша черга): у <out>.pidsumok.json —
 блок mezhi_perevirky (що запитано, що перевірено, чого не підтверджено і чому; № 5, 6, 13, 25); nove — київські дати,
 --dniv N = N дат сьогодні включно, --vid РРРР-ММ-ДД, дні після останньої дати оприлюднення в даних — «не підтверджено»
 (поле nastupnyi_vid для моніторингу), раніші за вікно індексу — з річних архівів (№ 6); відсутній в описі частини файл
@@ -122,7 +129,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.3.0'
+VERSION = '4.4.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -691,9 +698,16 @@ APOS = str.maketrans({'’': "'", 'ʼ': "'", '`': "'", '‘': "'", 'ё': 'е'})
 
 
 def jparse(s):
-    """ПІБ у будь-якому записі → (множина ключів «прізвище+ініціали», множина повних ПІБ)."""
-    s = (s or '').lower().translate(APOS)
-    toks = [t for t in re.split(r'[\s.,]+', s) if t]
+    """ПІБ у будь-якому записі → (множина ключів «прізвище+ініціали», множина повних ПІБ).
+    4.4.0 (аудит № 7): ініціали великими без крапок після прізвища («Вовк СА») — ініціали, а не слово-прізвище."""
+    s = (s or '').translate(APOS)
+    syri = [t for t in re.split(r'[\s.,]+', s) if t]
+    toks = []
+    for i, t in enumerate(syri):
+        if i > 0 and 2 <= len(t) <= 3 and t.isalpha() and t.isupper() and len(syri) <= 3:
+            toks += list(t.lower())                 # «СА» → «с», «а»
+        else:
+            toks.append(t.lower())
     words = [t for t in toks if len(t) > 1]
     inits = ''.join(t for t in toks if len(t) == 1)
     keys, full = set(), set()
@@ -711,16 +725,69 @@ def jparse(s):
     return keys, full
 
 
-def judge_match(query, value):
+RIVNI_PIB = {'tochnyi': 3, 'skorochenyi': 2, 'nepovnyi': 1}
+SYLNI_PIB = ('tochnyi', 'skorochenyi')
+NAZVY_RIVNIV = {'tochnyi': 'точний', 'skorochenyi': 'скорочений', 'nepovnyi': 'неповний'}
+
+
+def judge_riven(query, value):
+    """4.4.0 (аудит № 7): рівень збігу ПІБ — 'tochnyi' (ті самі ініціали чи те саме повне ПІБ), 'skorochenyi'
+    (повне ПІБ проти ініціалів, без суперечності), 'nepovnyi' (лише прізвище чи частина ініціалів: «Вовк С.» —
+    «Вовк С. В.») або None (інше прізвище, суперечливі ініціали чи інше повне ПІБ)."""
     qk, qf = jparse(query)
     vk, vf = jparse(value)
     if qf and vf:
-        return bool(qf & vf)
+        return 'tochnyi' if qf & vf else None
+    best = None
     for qs, qi in qk:
         for vs, vi in vk:
-            if qs == vs and (not qi or not vi or vi.startswith(qi) or qi.startswith(vi)):
-                return True
-    return False
+            if qs != vs:
+                continue
+            if qi and vi and qi == vi:
+                r = 'skorochenyi' if bool(qf) != bool(vf) or (len(qi) == 1 and (qf or vf)) else 'tochnyi'
+                if len(qi) == 1 and not (qf or vf):
+                    r = 'nepovnyi'                  # лише ім'я без по батькові з обох боків — «Вовк С.»
+            elif qi and vi and (vi.startswith(qi) or qi.startswith(vi)):
+                r = 'nepovnyi'
+            elif not qi or not vi:
+                r = 'nepovnyi'
+            else:
+                continue                            # суперечливі ініціали
+            if best is None or RIVNI_PIB[r] > RIVNI_PIB[best]:
+                best = r
+    return best
+
+
+def judge_match(query, value):
+    """Збіг ПІБ будь-якого рівня (зокрема неповний); суперечливі ініціали — ні."""
+    return judge_riven(query, value) is not None
+
+
+def riven_zapytu(zapyt, value):
+    """Найкращий рівень збігу запису з будь-яким із запитів через «;»."""
+    best = None
+    for q in (zapyt or '').split(';'):
+        r = judge_riven(q, value)
+        if r and (best is None or RIVNI_PIB[r] > RIVNI_PIB[best]):
+            best = r
+    return best
+
+
+def hrupuvaty_pib(zapysy):
+    """Групи записів ПІБ: запис входить у групу, лише якщо збігається з КОЖНИМ її членом точно чи скорочено
+    (4.4.0, аудит № 7: раніше в zatrymka — лише з першим записом групи і будь-якого рівня). Записи, що з групою
+    збігаються лише неповно («Вовк С.» до «Вовк С. В.»), — окремою групою з позначкою neodnoznachno."""
+    hrupy = []
+    for v in zapysy:
+        g = next((g for g in hrupy if all(judge_riven(x, v) in SYLNI_PIB for x in g['zapysy'])), None)
+        if g:
+            g['zapysy'].append(v)
+        else:
+            hrupy.append({'zapysy': [v], 'neodnoznachno': False})
+    for g in hrupy:
+        g['neodnoznachno'] = any(h is not g and any(judge_riven(x, y) == 'nepovnyi' for x in g['zapysy'] for y in h['zapysy'])
+                                 for h in hrupy)
+    return hrupy
 
 
 # ---------------------------------------------------------------- справи
@@ -1389,7 +1456,7 @@ def cmd_meta(a):
         if a.judge:
             base = ' AND '.join(w) or 'true'
             vals = [r[0] for r in con.execute(f'SELECT DISTINCT judge FROM {P} WHERE {base}').fetchall()]
-            hit = [v for v in vals if any(judge_match(q, v) for q in a.judge.split(';'))]
+            hit = [v for v in vals if riven_zapytu(a.judge, v)]
             if not hit:
                 w.append('false')
             else:
@@ -1424,13 +1491,16 @@ def cmd_meta(a):
         cnt = {}
         for r in rows:
             cnt[r[4]] = cnt.get(r[4], 0) + 1
-        log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
+        riv = {v: riven_zapytu(a.judge, v) for v in cnt}
+        log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа; рівень збігу — 4.4.0):')
         for v, n in sorted(cnt.items(), key=lambda x: -x[1]):
-            log(f'  {n:>6}  {v}')
-        hrupy = []                                # 4.1.1: записи, що не збігаються між собою, — різні особи
-        for v in sorted(cnt, key=lambda v: -cnt[v]):
-            g = next((g for g in hrupy if all(judge_match(x, v) for x in g)), None)
-            (g.append(v) if g else hrupy.append([v]))
+            log(f'  {n:>6}  {v}  [{NAZVY_RIVNIV.get(riv[v], "?")}]')
+        nepovni = [v for v in cnt if riv[v] == 'nepovnyi']
+        if nepovni:                               # 4.4.0 (аудит № 7): кандидати, особу не встановлено
+            uvaga('неповний збіг ПІБ (лише прізвище чи частина ініціалів): '
+                  + '; '.join(f'{v} — {cnt[v]}' for v in sorted(nepovni, key=lambda v: -cnt[v])[:8])
+                  + '. Ці документи — кандидати: особу судді звірити з текстом, судом і періодом')
+        hrupy = [g['zapysy'] for g in hrupuvaty_pib(sorted(cnt, key=lambda v: -cnt[v]))]   # 4.1.1 / 4.4.0
         if len({tuple(sorted(jparse(v)[1])) for v in cnt if jparse(v)[1]}) > 1:
             uvaga('кілька різних повних ПІБ судді — можливі тезки; звузьте --court/--court-name або вкажіть повне ПІБ')
         elif len(hrupy) > 1:
@@ -1446,7 +1516,8 @@ def cmd_meta(a):
                 uvaga(f'запис «{v}» є в {len(cs)} судах — це можуть бути різні судді (або відрядження): '
                       + '; '.join(f'{c} — {n}' for c, n in sorted(cs.items(), key=lambda x: -x[1])[:6])
                       + '. Звузьте --court / --court-name')
-        namesakes = [{'zapys': v, 'dokumentiv': n} for v, n in sorted(cnt.items(), key=lambda x: -x[1])]
+        namesakes = [{'zapys': v, 'dokumentiv': n, 'zbig': NAZVY_RIVNIV.get(riv[v], '')}
+                     for v, n in sorted(cnt.items(), key=lambda x: -x[1])]
     write_sources(a.out, used)
     write_pidsumok(a.out, 'meta', used, dokumentiv=len(rows), vylucheno_status0=len(vyl),
                    vylucheno_vkliucheno=bool(a.include_removed), roky=[years[0], years[-1]],
@@ -1718,7 +1789,14 @@ def cmd_nove(a):
     src_sql = ' UNION ALL BY NAME '.join(parts)
     if a.judge:
         vals = [r[0] for r in con.execute(f"SELECT DISTINCT judge FROM ({src_sql}) WHERE {' AND '.join(w)}").fetchall()]
-        hit = [v for v in vals if any(judge_match(q, v) for q in a.judge.split(';'))]
+        hit = [v for v in vals if riven_zapytu(a.judge, v)]
+        nepovni = [v for v in hit if riven_zapytu(a.judge, v) == 'nepovnyi']
+        if nepovni:                               # 4.4.0 (аудит № 7): контроль тезок і в nove
+            uvaga('неповний збіг ПІБ (лише прізвище чи частина ініціалів): ' + '; '.join(nepovni[:8])
+                  + '. Документи цих записів — кандидати: особу судді звірити з текстом')
+        if len(hrupuvaty_pib(hit)) > 1:
+            uvaga('записи ПІБ, що збіглися, належать щонайменше двом різним особам: '
+                  + ' / '.join('; '.join(g['zapysy']) for g in hrupuvaty_pib(hit)[:6]) + '. Вкажіть ініціали чи повне ПІБ')
         w.append('judge IN (' + (','.join(sq(v) for v in hit) or "''") + ')')
     t = time.time()
     rows = con.execute(f"""WITH d AS (SELECT * FROM ({src_sql}) WHERE {' AND '.join(w)}) SELECT {SELECT_OUT} FROM d {JOINS}
@@ -2135,17 +2213,28 @@ def cmd_zatrymka(a):
     zapysy = {}
     for r in rows:
         zapysy.setdefault(r['judge'], []).append(r)
-    svoi = {v for v in zapysy if any(judge_match(q, v) for q in suddia.split(';'))}
+    # 4.4.0 (аудит № 7): до вибірки судді — лише точний чи скорочений збіг; неповний — окремо, без рейтингу
+    riv = {v: riven_zapytu(suddia, v) for v in zapysy}
+    svoi = {v for v in zapysy if riv[v] in SYLNI_PIB}
+    nepovni = sorted((v for v in zapysy if riv[v] == 'nepovnyi'), key=lambda v: -len(zapysy[v]))
     if not svoi:
-        sys.exit(f'Суддю «{suddia}» у вибірці суду не знайдено ({len(rows)} документів). Перевірте ПІБ, суд і період.')
+        sys.exit(f'Суддю «{suddia}» у вибірці суду не знайдено ({len(rows)} документів)'
+                 + (f'; лише неповні збіги ПІБ: {"; ".join(nepovni[:6])} — вкажіть ініціали чи повне ПІБ' if nepovni else '')
+                 + '. Перевірте ПІБ, суд і період.')
     log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
     for v in sorted(svoi, key=lambda v: -len(zapysy[v])):
-        log(f'  {len(zapysy[v]):>6}  {v}')
-    # групи суддів суду: записи ПІБ, що збігаються між собою, — одна група (ініціали й повне ПІБ)
-    hrupy = []
-    for v in sorted(zapysy, key=lambda v: -len(zapysy[v])):
-        g = next((g for g in hrupy if judge_match(g[0], v)), None)
-        (g.append(v) if g else hrupy.append([v]))
+        log(f'  {len(zapysy[v]):>6}  {v}  [{NAZVY_RIVNIV[riv[v]]}]')
+    # групи суддів суду: запис — у групі, лише якщо збігається з кожним її членом точно чи скорочено
+    hrupy_p = hrupuvaty_pib(sorted(zapysy, key=lambda v: -len(zapysy[v])))
+    hrupy = [g['zapysy'] for g in hrupy_p]
+    tsia_neodnoznachna = bool(nepovni) or len({id(g) for g in hrupy_p for v in svoi if v in g['zapysy']}) > 1
+    if nepovni:
+        uvaga('неповний збіг ПІБ (лише прізвище чи частина ініціалів) — не враховано в показниках судді: '
+              + '; '.join(f'{v} — {len(zapysy[v])}' for v in nepovni[:8])
+              + '. Особу не встановлено однозначно: місце в рейтингу не обчислюється')
+    elif tsia_neodnoznachna:
+        uvaga('записи ПІБ судді не збігаються між собою точно чи скорочено — особу не встановлено однозначно: місце в '
+              'рейтингу не обчислюється')
     p = a.porih
     sv = [r for v in svoi for r in zapysy[v]]
     inshi = [r for r in rows if r['judge'] not in svoi]
@@ -2157,7 +2246,7 @@ def cmd_zatrymka(a):
         if len(xs) >= a.min_dok or set(g) & svoi:
             rejt.append({'suddia': g[0], 'zapysy_pib': '; '.join(g), **_stat(xs, p), 'tsei': bool(set(g) & svoi)})
     rejt.sort(key=lambda x: (-(x.get('mediana') or 0), -(x.get('p90') or 0)))
-    misce = next((i for i, x in enumerate(rejt, 1) if x['tsei']), None)
+    misce = None if tsia_neodnoznachna else next((i for i, x in enumerate(rejt, 1) if x['tsei']), None)
     top = sorted(sv, key=lambda r: -r['_z'])[:a.top]
     # помісячно
     mis = {}
@@ -2174,6 +2263,8 @@ def cmd_zatrymka(a):
         if st['dokumentiv']:
             log(f"  {naz:<16} док. {st['dokumentiv']:>6}  медіана {st['mediana']:>6}  p90 {st['p90']:>6}  "
                 f"макс. {st['max']:>5}  понад {p} дн.: {st['chastka_ponad_porih']} %")
+    if tsia_neodnoznachna:
+        log('  місце судді в рейтингу не обчислено: неоднозначна ідентифікація за ПІБ')
     if misce:
         log(f'  місце судді за медіаною серед {len(rejt)} суддів суду (від найбільшої затримки; суддів із ≥{a.min_dok} док.): {misce}')
     if nezvazh:
@@ -2200,7 +2291,8 @@ def cmd_zatrymka(a):
             ws.append([naz, st_s.get(k), st_i.get(k), st_sud.get(k)])
         ws.append([])
         ws.append(['Суддя (записи ПІБ)', '; '.join(sorted(svoi))])
-        ws.append(['Місце за медіаною серед суддів суду', f'{misce} з {len(rejt)}' if misce else '—'])
+        ws.append(['Місце за медіаною серед суддів суду', f'{misce} з {len(rejt)}' if misce else
+                   ('не обчислено: неоднозначна ідентифікація за ПІБ' if tsia_neodnoznachna else '—')])
         ws.append(['Період ухвалення', f"{min(r['adjudication_date'] for r in sv)} – {max(r['adjudication_date'] for r in sv)}"])
         ws.append(['Застереження', 'Дата ухвалення ≠ дата повного тексту; звіряти топ-документи з текстом'])
         ws['A1'].font = ws['B1'].font = ws['C1'].font = ws['D1'].font = Font(bold=True)
@@ -2243,7 +2335,8 @@ def cmd_zatrymka(a):
         uvaga('немає openpyxl — Excel не створено (лише TSV)')
     log(f'→ {tsv} (документи судді за спаданням затримки)' + (f', {xlsx}' if xlsx else ''))
     write_pidsumok(tsv, 'zatrymka', [], porih=p, suddia=st_s, inshi=st_i, sud=st_sud,
-                   misce=misce, suddiv=len(rejt), zapysy_pib=sorted(svoi), vyklucheno_bez_daty=len(nezvazh),
+                   misce=misce, suddiv=len(rejt), zapysy_pib=sorted(svoi), nepovni_zapysy_pib=nepovni,
+                   identyfikatsiia='неоднозначна' if tsia_neodnoznachna else 'однозначна', vyklucheno_bez_daty=len(nezvazh),
                    vybirka_sudu=a.out)
     return tsv
 
