@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР № 9 і 10): у dok_РРРР — відбиток метаданих
+Автор: В'ячеслав Плескач. Версія 1.4.0 (20.12.2026; незалежний аудит ЄДРСР № 18): документ без адреси тексту, не
+вилучений з доступу, — окремий стан tekst = -3 і поле bez_adresy в erdr.json (раніше разом із вилученими — -1, і
+категорія «вилучено» була завищена); старі релізи — до наступного дорахунку зміненого документа чи повної збірки.
+Версія 1.3.0 (20.12.2026; незалежний аудит ЄДРСР № 9 і 10): у dok_РРРР — відбиток метаданих
 документа (vidbytok: номер справи, дата ухвалення, адреса тексту, статус), хеш тексту (tekst_sha) і дата звірки
 (vmist_pereviryv); зміна відбитка — текст наново і повна заміна пар документа в УСІХ роках (перенесення між роками;
 документ у кількох роках — переобробляється); виправлення тексту за сталої адреси — щотижнева звірка вмісту частинами
@@ -31,7 +34,8 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   opysky_РРРР.parquet  — числа після «провадження №» іншої довжини, ніж 17 цифр (імовірні описки): nomer + ті самі
                          колонки документа; edrsr.py зіставляє їх з номером запиту (одна цифра пропущена чи зайва);
   dok_РРРР.parquet     — облік документів: doc_id, k, court_code, adjudication_date, date_publ, status, tekst
-                         (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу чи немає посилання,
+                         (1 — текст прочитано, 0 — не вдалося завантажити, -1 — вилучено з доступу (status 0; до 1.4.0 —
+                         також документи без адреси тексту), -3 — у метаданих немає адреси тексту, документ не вилучено (з 1.4.0),
                          -2 — на сервері текстів файлу немає (404; з 1.1.0)),
                          nomeriv; з 1.3.0 — vidbytok, tekst_sha, vmist_pereviryv (у релізах до 1.3.0 цих колонок немає);
   erdr.json            — опис: суди, роки, кількість, джерело метаданих, файли з sha256.
@@ -62,7 +66,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -259,8 +263,10 @@ def ryadky(rows, res):
         v = res.get(r['doc_id'], (-1, {}, []))
         tekst, nomery, op = v[:3]
         sha = v[3] if len(v) > 3 else ''
-        if r.get('status') == '0' or not r.get('doc_url'):
+        if r.get('status') == '0':
             tekst = -1
+        elif not r.get('doc_url'):                     # 1.4.0 (аудит № 18): не вилучено, але адреси тексту немає
+            tekst = -3
         for n, poz in nomery.items():
             pary.append([n] + spil + [poz])
         for o in op:
@@ -399,12 +405,13 @@ def opys(out, sudy, dzherela, rezhym, zbirky=None):
         d = con.execute(f"SELECT count(*), count(*) FILTER (WHERE tekst = 1), count(*) FILTER (WHERE tekst = 0), "
                         f"count(*) FILTER (WHERE tekst = -1), count(*) FILTER (WHERE nomeriv > 0), "
                         f"count(*) FILTER (WHERE tekst = -2), count(*) FILTER (WHERE vidbytok IS NULL), "
-                        f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL) "
+                        f"count(*) FILTER (WHERE tekst = 1 AND tekst_sha IS NULL), count(*) FILTER (WHERE tekst = -3) "
                         f"FROM (SELECT {stari_kolonky(con, p, DOK_KOL)} FROM read_parquet('{p}'))").fetchone()
         pr = con.execute(f"SELECT count(*), count(DISTINCT erdr) FROM read_parquet('{out}/pary_{rik}.parquet')").fetchone()
         kilk[str(rik)] = dict(dokumentiv=d[0], z_tekstom=d[1], ne_zavantazheno=d[2], nemaie_failu=d[5],
                               vylucheno=d[3], z_nomerom=d[4], par=pr[0], nomeriv=pr[1],
-                              bez_vidbytka=d[6], bez_hesha_tekstu=d[7])       # 1.3.0 (№ 9)
+                              bez_vidbytka=d[6], bez_hesha_tekstu=d[7],       # 1.3.0 (№ 9)
+                              bez_adresy=d[8])                                # 1.4.0 (№ 18): не вилучено, адреси тексту немає
     imena = {}
     for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
         rik = re.search(r'dok_(\d{4})', p).group(1)

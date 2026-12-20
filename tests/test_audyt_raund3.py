@@ -19,9 +19,13 @@
 перенесення року — документ лише в новому році; зміна адреси тексту — пари з нового тексту; виправлення тексту за сталої
 адреси — щотижнева звірка; реліз без відбитків — перший прохід без завантажень (крім зміненого ключа справи).
 На erdr_indeks.py 1.2.1 тести не проходять, на 1.3.0 — проходять.
+№ 18 (рецензія раунду 2, розд. 3): старий опис — «N не завантажено, з них 404 — невідомо»; новий — 404 і незавантажені
+окремо, без подвійного підрахунку; стара збірка, перевірена сьогодні без змін, — вік збірки й час перевірки окремо;
+контроль — без підтвердження перевірки; документ без адреси тексту (не вилучений) — не «вилучено» (tekst = -3,
+bez_adresy). На edrsr.py 4.2.1 / erdr_indeks.py 1.2.1 не проходять, на 4.5.1 / 1.4.0 — проходять.
 На edrsr.py 4.4.0 тести не проходять, на 4.5.0 — проходять.
 """
-import csv, json, os, shutil, sys, tempfile, types, unittest
+import csv, json, os, pathlib, shutil, sys, tempfile, types, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,7 +61,7 @@ class Robocha(unittest.TestCase):
         p = os.path.join(self.src, imia)
         with open(p, 'wb') as f:
             f.write(rtf(tekst))
-        return 'file://' + p
+        return pathlib.Path(p).as_uri()                    # file:///… і на Windows (D:\… → file:///D:/…)
 
     def vybirka(self, path, rows):
         with open(path, 'w', encoding='utf-8', newline='') as f:
@@ -156,7 +160,9 @@ class Pdf12(Robocha):
 
     def report(self, inp):
         self.vyklyky = []
-        with mock.patch.object(E.shutil, 'which', return_value='/usr/bin/soffice'), \
+        spravzhnii = shutil.which                               # підміна лише для LibreOffice: pypdf теж питає which
+        which = lambda imia, *a, **k: '/usr/bin/soffice' if imia in ('soffice', 'libreoffice') else spravzhnii(imia, *a, **k)
+        with mock.patch.object(E.shutil, 'which', side_effect=which), \
                 mock.patch.object(E.subprocess, 'run', side_effect=self.peretvoryty):
             E.cmd_report(types.SimpleNamespace(inp=inp, dir=self.tx, xlsx=None, pdf='r.pdf', force=False))
 
@@ -377,6 +383,77 @@ class Erdr9(unittest.TestCase):
         self.assertEqual(self.pary(d), [(TE.N1, '1', '991/1/24', 2024), (TE.N2, '2', '991/7/24', 2024)])
         self.assertEqual(con.execute(f"SELECT count(*) FROM read_parquet('{d}/dok_2024.parquet') WHERE vidbytok IS NULL")
                          .fetchone()[0], 0)
+
+
+class Erdr18(unittest.TestCase):
+    def setUp(self):
+        self.ix = TE.IndeksTests('test_imovirni')
+        self.ix.setUp()
+        rows = [TE.doc(1, '991/1/24', '2024-03-01'), TE.doc(2, '991/2/24', '2024-04-01'),
+                dict(TE.doc(3, '991/3/24', '2024-05-01'), doc_url='')]          # не вилучено, але адреси тексту немає
+        self.ch = self.ix.zapys(rows, self.ix.res(['1', '2']))
+        self.vyd = os.path.join(self.ix.d, 'vyd')
+        TE.X.cmd_publikuj(types.SimpleNamespace(dir=self.ix.ix, repo='test/test', zalyshyty=2, lokalno=self.vyd, lantsiuh=''))
+
+    def tearDown(self):
+        self.ix.tearDown()
+
+    def meta(self, **zmina):
+        p = os.path.join(self.vyd, TE.X.META)
+        m = json.load(open(p, encoding='utf-8'))
+        for k, v in zmina.items():
+            if v is None:
+                m.pop(k, None)
+            else:
+                m[k] = v
+        json.dump(m, open(p, 'w', encoding='utf-8'), ensure_ascii=False)
+
+    def zapyt(self):
+        import subprocess
+        d = self.ix.d
+        env = {**os.environ, 'EDRSR_ERDR': self.vyd, 'HOME': d, 'USERPROFILE': d, 'EDRSR_CACHE': os.path.join(d, 'kesh')}
+        r = subprocess.run([sys.executable, '-I', TE.SCRIPT, 'erdr', '--nomer', TE.N1, '--out', 'q.tsv'], cwd=d, env=env,
+                           capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        p = json.load(open(os.path.join(d, 'q.tsv.pidsumok.json'), encoding='utf-8'))
+        return ' '.join(p['poperedzhennia']), p['mezhi_perevirky']['pokazhchyk_erdr']
+
+    def test_bez_adresy_ne_vylucheno(self):
+        k = self.ch['kilkist']['2024']
+        self.assertEqual((k['vylucheno'], k['bez_adresy']), (0, 1))
+        uv, m = self.zapyt()
+        self.assertIn('немає адреси тексту', uv)
+        self.assertEqual((m['vylucheno'], m['bez_adresy_tekstu']), (0, 1))
+
+    def test_stara_skhema_404_nevidomo(self):
+        self.meta(kilkist={'2024': {'dokumentiv': 9000, 'z_tekstom': 1941, 'ne_zavantazheno': 7059, 'vylucheno': 0,
+                                    'z_nomerom': 2, 'par': 2, 'nomeriv': 2}})
+        uv, m = self.zapyt()
+        self.assertIn('7059', uv)
+        self.assertIn('невідомо', uv)
+        self.assertIsNone(m['nemaie_failu_404'])
+
+    def test_nova_skhema_okremo_bez_podviinoho(self):
+        self.meta(kilkist={'2024': {'dokumentiv': 9000, 'z_tekstom': 1941, 'ne_zavantazheno': 508, 'nemaie_failu': 6551,
+                                    'vylucheno': 0, 'z_nomerom': 2, 'par': 2, 'nomeriv': 2}})
+        uv, m = self.zapyt()
+        self.assertIn('6551', uv)
+        self.assertIn('508', uv)
+        self.assertNotIn('7059', uv)
+        self.assertEqual((m['nemaie_failu_404'], m['ne_zavantazheno']), (6551, 508))
+
+    def test_stara_zbirka_perevirena_sjogodni(self):
+        import datetime as dt
+        davno = (dt.datetime.now() - dt.timedelta(days=5)).strftime('%Y-%m-%dT%H:%M')
+        sjogodni = dt.datetime.now().strftime('%Y-%m-%dT%H:%M')
+        self.meta(zibrano=davno, perevireno=sjogodni)
+        uv, m = self.zapyt()
+        self.assertIn('понад 3 доби', uv)                                     # вік — за збіркою, не за перевіркою
+        self.assertIn('без змін востаннє перевірено', uv)
+        self.assertEqual((m['zibrano'], m['perevireno']), (davno, sjogodni))
+        self.meta(zibrano=davno, perevireno=None)                              # контроль: перевірки не підтверджено
+        uv, m = self.zapyt()
+        self.assertIn('підтвердження пізнішої перевірки без змін немає', uv)
 
 
 if __name__ == '__main__':

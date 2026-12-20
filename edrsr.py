@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.5.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, третя черга, № 12, 10, 9):
+Автор: В'ячеслав Плескач. Версія 4.5.1 (20.12.2026; аудит ЄДРСР № 18): erdr без --in — документи покажчика без адреси
+тексту, не вилучені з доступу (erdr_indeks.py 1.4.0: tekst = -3, bez_adresy), — окремим попередженням; у межах перевірки
+— vylucheno і bez_adresy_tekstu (для старих описів — «невідомо»). Версія 4.5.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, третя черга, № 12, 10, 9):
 № 12 — маніфест текстів <тека>/_manifest.json: TXT, RTF і проміжний PDF використовуються повторно лише за того самого
 відбитка документа (doc_url, status, дати надходження й оприлюднення) і SHA-256 файлів; TXT без запису в маніфесті
 (зокрема створені до 4.5.0) texts завантажує заново, а grep, erdr --in і report їх не читають (попередження); нову
@@ -142,7 +144,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.5.0'
+VERSION = '4.5.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -2894,6 +2896,16 @@ def cmd_erdr_ix(a):
         if ne_zav:
             uvaga(f'у покажчику ЄРДР немає {ne_zav} документів, текст яких не завантажено (опис релізу старої схеми: '
                   f'скільки з них — 404, тобто файлу немає на сервері, невідомо); їхні номери ЄРДР не охоплено')
+    # 4.5.1 (аудит № 18): вилучені з доступу й документи без адреси тексту — окремо (збирач 1.4.0+, поле bez_adresy);
+    # у старих описах «вилучено» включає й документи без адреси тексту
+    vyl = sum(x.get('vylucheno', 0) for x in k_)
+    if any('bez_adresy' in x for x in k_):
+        bez_adr = sum(x.get('bez_adresy', 0) for x in k_)
+        if bez_adr:
+            uvaga(f'у покажчику ЄРДР {bez_adr} документів не вилучено з доступу, але в метаданих немає адреси тексту — їхні '
+                  f'номери ЄРДР не охоплено')
+    else:
+        bez_adr = None
     # 4.5.0 (аудит № 9): чи відстежено зміни метаданих і виправлення текстів після збору документа
     vv, zv = meta.get('vidbytky_vid'), meta.get('zvirka_vmistu') or {}
     if not vv:
@@ -2905,6 +2917,8 @@ def cmd_erdr_ix(a):
         'зміни метаданих і текстів після збору документа не відстежено (реліз без відбитків)'
     mezha('pokazhchyk_erdr', {'reliz': meta.get('tag'), 'zibrano': meta.get('zibrano'), 'perevireno': perev,
                               'ne_zavantazheno': ne_zav, 'nemaie_failu_404': bez_failu,
+                              'vylucheno': vyl, 'bez_adresy_tekstu': bez_adr if bez_adr is not None else
+                              'невідомо (опис старої схеми: входять у «вилучено»)',
                               'sudy': list(meta.get('sudy', {})), 'roky': meta.get('roky'), 'zminy_pislia_zboru': zminy,
                               'ne_v_metadanykh': meta.get('ne_v_metadanykh')})
     uvaga(f"покажчик ЄРДР охоплює лише суди: {sudy}; {meta['vyd']}; ухвалені {meta['roky'][0]}–{meta['roky'][-1]} рр.; "
