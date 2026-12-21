@@ -371,7 +371,7 @@ class IndeksTests(unittest.TestCase):
         cls.local = os.path.join(cls.tmp, 'arkhivy')
         os.makedirs(cls.local)
         Y = E.this_year()
-        cls.sjogodni = dt.date.today().isoformat()
+        cls.sjogodni = E.kyiv_now().date().isoformat()   # як у скрипті; за UTC тести падали після опівночі за Києвом
         for y in range(2024, Y + 1):
             rows = [list(r) for r in DOCS.get(y, [])]
             if y == Y:                      # документ, оприлюднений сьогодні (для nove)

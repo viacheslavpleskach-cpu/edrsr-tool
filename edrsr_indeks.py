@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.4.1 (22.12.2026): «сьогодні» — за Києвом, а не за годинником сервера (UTC). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
 dni_dzherela, дні оприлюднення прямо з річних рядків (до розбиття); не збігаються з розбиттям novi — збірку зупинено. 1.3.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в описі частини — testy_zbiracha
 (результат процесу «Тести edrsr.py» для коміту збирача; передає процес збірки змінною EDRSR_TESTY_ZBIRACHA) і
 zapusk_zbirky (адреса запуску GitHub Actions). 1.2.0 (20.12.2026; аудит ЄДРСР № 16, залишок): perevir звіряє три
@@ -44,7 +44,7 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.4.0'
+VERSION = '1.4.1'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,7 +102,7 @@ def cmd_build(a):
     con.execute(f"SET temp_directory='{os.path.join(tmp, '_duckdb')}'")
     con.execute('SET preserve_insertion_order=false')
     dzherela, kilkist, mezhi, ostanni_publ = {}, {}, {}, []
-    sjogodni = dt.date.today()
+    sjogodni = E.kyiv_now().date()          # 1.4.1: доба за Києвом, як у edrsr.py (сервер збірки працює за UTC)
     dni_dzherela = set()
     vid_novi = (sjogodni - dt.timedelta(days=a.novi_dniv)).isoformat()
     for y in roky:

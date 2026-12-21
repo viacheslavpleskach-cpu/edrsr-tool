@@ -446,8 +446,8 @@ class Erdr18(unittest.TestCase):
 
     def test_stara_zbirka_perevirena_sjogodni(self):
         import datetime as dt
-        davno = (dt.datetime.now() - dt.timedelta(days=5)).strftime('%Y-%m-%dT%H:%M')
-        sjogodni = dt.datetime.now().strftime('%Y-%m-%dT%H:%M')
+        davno = (E.kyiv_now() - dt.timedelta(days=5)).strftime('%Y-%m-%dT%H:%M')
+        sjogodni = E.kyiv_now().strftime('%Y-%m-%dT%H:%M')
         self.meta(zibrano=davno, perevireno=sjogodni)
         uv, m = self.zapyt()
         self.assertIn('понад 3 доби', uv)                                     # вік — за збіркою, не за перевіркою

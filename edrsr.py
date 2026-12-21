@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія R4, № 53–55, патч аудитора: nove з індексу
+Автор: В'ячеслав Плескач. Версія 4.8.1 (22.12.2026): поточний рік — за Києвом, а не за годинником сервера (UTC); вибірки не змінилися.
+Версія 4.8.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія R4, № 53–55, патч аудитора: nove з індексу
 звіряє novi_dni з незалежним переліком днів джерела dni_dzherela (збирач edrsr_indeks.py 1.4.0) — розбіжність зупиняє, опис
 без переліку — попередження «нульові дні є припущенням» (№ 54); завершення акта підтверджують щонайменше два слова після
 заголовка резолютивної частини, а не будь-який символ (№ 53); report лише з --xlsx скидає відомості про PDF попереднього
@@ -177,7 +178,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.0'
+VERSION = '4.8.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -278,7 +279,7 @@ def need(mod, pkg=None):
 
 
 def this_year():
-    return time.localtime().tm_year
+    return kyiv_now().year                   # 4.8.1: рік за Києвом, а не за годинником сервера
 
 
 def parse_years(s):
@@ -3167,7 +3168,7 @@ def erdr_analiz(tekst, rik_akta=None):
     import datetime as dt
     t = norm_tekst(tekst)
     mh, op, _ = chastyny_tekstu(t)
-    mezha_rik = min(x for x in (_rik(rik_akta), dt.date.today().year) if x)
+    mezha_rik = min(x for x in (_rik(rik_akta), this_year()) if x)
     nomery, vidk = {}, []
     for m in ERDR_SHYROKYI_RE.finditer(t):
         n, rik, p = ''.join(m.groups()), int(m.group(2)), m.start()
