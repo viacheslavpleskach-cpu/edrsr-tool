@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.8.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в erdr.json — testy_zbiracha і zapusk_zbirky,
+Автор: В'ячеслав Плескач. Версія 1.9.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 37): група щотижневої звірки
+вмісту — наскрізний номер тижня (без збою на 53-му тижні ISO), у zvirka_vmistu — hrupa, zaplanovano, vidkladeno,
+ne_pidtverdzheno, perevireno; в erdr.json — походження збирача. Версія 1.8.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в erdr.json — testy_zbiracha і zapusk_zbirky,
 як у edrsr_indeks.py 1.3.0. Версія 1.7.0 (20.12.2026; незалежний аудит ЄДРСР № 18, залишок): текст, порожній чи
 коротший за E.MIN_ZNAKIV після перетворення HTML/RTF, — окремий стан tekst = -4 без пар (раніше з нього бралися номери
 як з повноцінного тексту, а відсутність номера виглядала як «номера немає»); такі документи дорахунок повторює раз на
@@ -82,7 +84,7 @@ import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, 
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.8.0'
+VERSION = '1.9.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -94,7 +96,7 @@ POVTOR_404_DEN = 6          # 1.1.0: документи з tekst = -2 (404) до
 # 1.3.0 (незалежний аудит ЄДРСР № 9, рішення власника 20.12.2026): відбиток метаданих документа — зміна номера справи,
 # дати ухвалення, адреси тексту чи статусу = текст наново і повна заміна пар документа (у всіх роках: перенесення між
 # роками перевіряється за doc_id глобально). Виправлення тексту за сталої адреси — щотижнева повторна звірка вмісту
-# (у день POVTOR_404_DEN) частинами: документи з doc_id % ZVIRKA_CHASTKA = (номер тижня ISO) % ZVIRKA_CHASTKA — повний
+# (у день POVTOR_404_DEN) частинами: документи з doc_id % ZVIRKA_CHASTKA = (наскрізний номер тижня) % ZVIRKA_CHASTKA — повний
 # цикл за ZVIRKA_CHASTKA тижнів (≈60 тис. текстів, ≈50 хв за тиждень). Для релізів без відбитків перший прохід лише
 # рахує відбитки з поточних метаданих без завантажень (ті, чий ключ справи чи дата вже відрізняються, — наново);
 # зв'язки, зібрані до vidbytky_vid, на зміну адреси тексту не перевірено.
@@ -554,6 +556,14 @@ def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
     return zminy, tilky, pr
 
 
+def tyzhden_zvirky(day):
+    # Понеділок 21.12.2026 відповідає старій групі 52 % 13.
+    import datetime
+    if isinstance(day, datetime.datetime):
+        day = day.date()
+    return 52 + (day - datetime.date(2026, 12, 21)).days // 7
+
+
 def cmd_dorakhunok(a):
     duckdb = E.need('duckdb')
     out = os.path.abspath(a.out)
@@ -578,7 +588,7 @@ def cmd_dorakhunok(a):
                                        'roky': vidomi.get(str(doc_id), {}).get('roky', []) + [rik_f]}
         sjogodni = E.kyiv_now()
         povtor_404 = a.povtoryty_404 or sjogodni.weekday() == POVTOR_404_DEN
-        tyzhden = sjogodni.isocalendar()[1] if (a.zvirka_vmistu or sjogodni.weekday() == POVTOR_404_DEN) else None
+        tyzhden = tyzhden_zvirky(sjogodni) if (a.zvirka_vmistu or sjogodni.weekday() == POVTOR_404_DEN) else None
         zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, tyzhden)
         log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v["tekst"] == -2)} — '
             + ('повторюються сьогодні' if povtor_404 else 'сьогодні не повторюються (щонеділі або --povtoryty-404)'))
@@ -591,6 +601,9 @@ def cmd_dorakhunok(a):
             if r['doc_id'] in dvichi and r['doc_id'] not in z_id:
                 zminy.append(r)
                 prychyny['документ у кількох роках покажчика'] += 1
+        scheduled = {r['doc_id'] for r in zminy if tyzhden is not None
+                     and int(r['doc_id']) % ZVIRKA_CHASTKA == tyzhden % ZVIRKA_CHASTKA
+                     and vidomi.get(r['doc_id'], {}).get('tekst') == 1}
         if a.limit:
             zminy = zminy[:a.limit]
         # 1.3.0 (№ 9): рядки змінених документів прибираються з УСІХ років, де вони були (перенесення між роками)
@@ -634,8 +647,12 @@ def cmd_dorakhunok(a):
         ch['vidbytky_vid'] = stary.get('vidbytky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if tilky_vb or zminy else None)
         ch['zvirka_vmistu'] = dict(stary.get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
         if tyzhden is not None:
-            ch['zvirka_vmistu'].update(ostannia=E.kyiv_now().strftime('%Y-%m-%d'), tyzhden=tyzhden,
-                                       perevireno=prychyny.get('щотижнева звірка вмісту', 0), zmineno_vmist=zmineno_vmist)
+            attempted = scheduled & z_id
+            successful = {i for i in attempted if res.get(i, (0,))[0] == 1}
+            ch['zvirka_vmistu'].update(ostannia=E.kyiv_now().strftime('%Y-%m-%d'), tyzhden=sjogodni.isocalendar()[1],
+                                       hrupa=tyzhden % ZVIRKA_CHASTKA, zaplanovano=len(scheduled),
+                                       vidkladeno=len(scheduled-attempted), ne_pidtverdzheno=len(attempted-successful),
+                                       perevireno=len(successful), zmineno_vmist=zmineno_vmist)
         ch['prychyny_zmin'] = dict(prychyny)
         # 1.6.0 (№ 222): з якої дати нові й звірені документи отримують тип зв'язку й тип публікації
         ch['oznaky_vid'] = stary.get('oznaky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if zminy else None)
@@ -733,7 +750,8 @@ def cmd_publikuj(a):
             'sudy': ch['sudy'],
             'vyd': ch['vyd'], 'roky': ch['roky'], 'kilkist': ch['kilkist'], 'lantsiuh': a.lantsiuh or '',
             # 1.3.0 (№ 9, 10): відбитки метаданих, звірка вмісту, ключ справи, документи поза метаданими
-            **{k: ch[k] for k in ('vidbytky_vid', 'zvirka_vmistu', 'kliuch_versiia', 'prychyny_zmin') if k in ch},
+            **{k: ch[k] for k in ('vidbytky_vid', 'zvirka_vmistu', 'kliuch_versiia', 'prychyny_zmin',
+                                  'testy_zbiracha', 'zapusk_zbirky', 'zbirach_git', 'zalezhnosti', 'skrypty_sha256') if k in ch},
             **({'ne_v_metadanykh': ch['ne_v_metadanykh']['kilkist']} if 'ne_v_metadanykh' in ch else {}),
             'files': {**ch['files'], 'erdr.json': {'bytes': os.path.getsize(os.path.join(d, 'erdr.json')),
                                                     'sha256': sha256(os.path.join(d, 'erdr.json'))}}}
