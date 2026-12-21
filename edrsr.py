@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.7.1 (21.12.2026; «Можливості покращення» черги Г рецензії R3, № 38: doc --id розпізнає
+Автор: В'ячеслав Плескач. Версія 4.8.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія R4, № 53–55, патч аудитора: nove з індексу
+звіряє novi_dni з незалежним переліком днів джерела dni_dzherela (збирач edrsr_indeks.py 1.4.0) — розбіжність зупиняє, опис
+без переліку — попередження «нульові дні є припущенням» (№ 54); завершення акта підтверджують щонайменше два слова після
+заголовка резолютивної частини, а не будь-який символ (№ 53); report лише з --xlsx скидає відомості про PDF попереднього
+запуску — «не запитано» (№ 55)). Версія 4.7.1 (21.12.2026; «Можливості покращення» черги Г рецензії R3, № 38: doc --id розпізнає
 адреси сайту з www. і зі стандартним портом схеми; облікові дані в адресі й інший порт — як і раніше, «не розпізнано»).
 Версія 4.7.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія раунду 3, № 35–42, 45: розбір
 адрес лише відомого вузла, межі покриття nove — суперечність novi_dni і files зупиняє, будень поточної частини без документів
@@ -173,7 +177,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.7.1'
+VERSION = '4.8.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1883,6 +1887,13 @@ def cmd_nove(a):
                     sys.exit(f'--dzherelo indeks: немає частини {nazva}')
                 continue
             dates = set(ch.get('novi_dni', []))
+            # 4.8.0 (рецензія R4, № 54): одночасне вилучення дня з novi_dni і files не виявлялося — звірка з переліком днів,
+            # який збирач бере прямо з річних рядків до розбиття; старі описи без переліку — лише попередження
+            if 'dni_dzherela' in ch:
+                if set(ch['dni_dzherela']) != dates:
+                    sys.exit(f'{nazva}: суперечність dni_dzherela і novi_dni')
+            else:
+                uvaga(f'{nazva}: немає незалежного переліку днів джерела, нульові дні є припущенням')
             expected = {f'novi_{x}.parquet' for x in dates if vid <= x <= do}
             actual = {n for n in ch['files'] if n.startswith('novi_') and n.endswith('.parquet')
                       and vid <= n[5:-8] <= do}
@@ -2418,7 +2429,8 @@ def vyd_publikatsii(tekst):
     for x in MAIBUTNII_POVNYI_RE.finditer(t):
         (zghadky if vseredyni_motyviv(x.start()) else maibutnii).append(x.group(0).replace('\n', ' ')[:160])
     res = {'motyvy_znakiv': motyvy, 'zghadky': len(zghadky)}
-    if op_end is None or not re.search(r'\w', t[op_end:]):
+    # 4.8.0 (рецензія R4, № 53): одна літера чи цифра після «УХВАЛИВ:» не підтверджує завершення — потрібні два слова
+    if op_end is None or not re.search(r'[^\W\d_]{2,}\s+[^\W\d_]{2,}', t[op_end:]):
         return dict(res, publikatsiia='ne_vstanovleno', oznaka='немає підтвердженого завершення акта')
     if maibutnii and not oznaky and motyvy is not None and motyvy >= MOTYVY_KONFLIKT:
         # повний текст, у якому лишилася фраза скороченої версії про майбутнє оголошення повного тексту
@@ -2796,6 +2808,8 @@ def cmd_report(a):
     rows = read_tsv(a.inp)
     src = a.inp + '.dzherela.txt'
     sources = open(src, encoding='utf-8').readlines() if os.path.exists(src) else None
+    if not a.pdf and a.xlsx:                     # 4.8.0 (рецензія R4, № 55): PDF попереднього запуску не лишається в підсумку
+        onovyty_pidsumok(a.inp + '.pidsumok.json', pdf={'stan': 'не запитано'}, manifest_zapusku={'stvoreno': {}})
     stvoreno = {}
     if a.xlsx:
         xlsx_report(rows, a.xlsx, sources, a.dir)

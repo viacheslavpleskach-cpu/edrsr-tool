@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.3.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в описі частини — testy_zbiracha
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
+dni_dzherela, дні оприлюднення прямо з річних рядків (до розбиття); не збігаються з розбиттям novi — збірку зупинено. 1.3.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в описі частини — testy_zbiracha
 (результат процесу «Тести edrsr.py» для коміту збирача; передає процес збірки змінною EDRSR_TESTY_ZBIRACHA) і
 zapusk_zbirky (адреса запуску GitHub Actions). 1.2.0 (20.12.2026; аудит ЄДРСР № 16, залишок): perevir звіряє три
 представлення частини за відбитком усіх полів, а не лише за кількістю (sprava_* ↔ sud_* за роками, doc_* ↔ sprava_*,
@@ -43,7 +44,7 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -102,6 +103,7 @@ def cmd_build(a):
     con.execute('SET preserve_insertion_order=false')
     dzherela, kilkist, mezhi, ostanni_publ = {}, {}, {}, []
     sjogodni = dt.date.today()
+    dni_dzherela = set()
     vid_novi = (sjogodni - dt.timedelta(days=a.novi_dniv)).isoformat()
     for y in roky:
         d, label = E.year_dir(y, a.local)
@@ -114,6 +116,8 @@ def cmd_build(a):
         con.execute(f"CREATE OR REPLACE TEMP VIEW r AS {base}")
         n, lo, hi, op = con.execute('SELECT count(*), min(_id), max(_id), max(substr(date_publ,1,10)) FROM r').fetchone()
         kilkist[str(y)], mezhi[str(y)] = n, [lo, hi]
+        dni_dzherela.update(x[0] for x in con.execute(
+            "SELECT DISTINCT substr(date_publ,1,10) FROM r WHERE substr(date_publ,1,10) >= ?", [vid_novi]).fetchall())
         if op:
             ostanni_publ.append(op)
         for vyd, part in (('sprava', SHARD_SQL), ('sud', f'(TRY_CAST(court_code AS INT) % {GRUP})')):
@@ -150,6 +154,8 @@ def cmd_build(a):
     dk = sorted({os.path.basename(x)[3:] for y in roky for x in glob.glob(f'{tmp}/doc_{y}/_p=*')}, key=int)
     zlyty('doc', lambda p: f'doc_{int(p):04d}.parquet', 'doc_id', dk)
     dni = sorted({os.path.basename(x)[3:] for y in roky for x in glob.glob(f'{tmp}/novi_{y}/_p=*')})
+    if sorted(dni_dzherela) != dni:
+        sys.exit('Дні публікацій джерела не збігаються з розбиттям novi')
     zlyty('novi', lambda p: f'novi_{p}.parquet', 'k, doc_id', dni)
     # 1.0.2 (аудит ЄДРСР № 5, 6): легітимно порожні групи і вікно днів оприлюднення — в описі частини, щоб читач
     # відрізняв порожню групу від пошкодженого опису, а день без публікацій — від дня, якого немає в даних
@@ -170,7 +176,7 @@ def cmd_build(a):
         files[p] = {'sha256': sha256(os.path.join(out, p)), 'size': os.path.getsize(os.path.join(out, p))}
     ch = {'format': FORMAT, 'chastyna': a.chastyna, 'roky': roky, 'zibrano': E.kyiv_now().strftime('%Y-%m-%dT%H:%M'),
           'zibrano_utc': int(time.time()), 'edrsr_indeks': VERSION, 'edrsr': E.VERSION,
-          'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dzherela': dzherela,
+          'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dni_dzherela': sorted(dni_dzherela), 'dzherela': dzherela,
           'kliuch_versiia': E.KLIUCH_VERSIIA,   # 1.1.0 (аудит № 10): k і шарди — за ключем справи версії 2
           'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA), **pokhodzhennia(),
           'porozhni': porozhni, 'doc_bloky': doc_bloky, 'novi_vid': vid_novi,

@@ -48,8 +48,9 @@ class Review(unittest.TestCase):
         ids, nevyz, _, n = E.rozibraty_ids(', '.join(dobri))
         self.assertEqual((ids, nevyz, n), (['138113059', '100000001'], [], 7))
         pohani = ['https://reyestr.court.gov.ua:8443/Review/1', 'https://user@reyestr.court.gov.ua/Review/1',
-                  'https://www.reyestr.court.gov.ua.evil.example/Review/1', 'https://xreyestr.court.gov.ua/Review/1']
-        self.assertEqual(E.rozibraty_ids(', '.join(pohani)), ([], pohani, [], 4))
+                  'https://www.reyestr.court.gov.ua.evil.example/Review/1', 'https://xreyestr.court.gov.ua/Review/1',
+                  'https://reyestr.court.gov.ua/review/1']      # рецензія R4: шлях іншим регістром — не розпізнано
+        self.assertEqual(E.rozibraty_ids(', '.join(pohani)), ([], pohani, [], 5))
 
     def test_39_no_pdf(self):
         with tempfile.TemporaryDirectory() as d:
@@ -118,7 +119,7 @@ class Index(unittest.TestCase):
                            cwd=self.work,env=self.renv,capture_output=True,text=True,timeout=90)
         j = json.loads((Path(self.work)/'r45b.tsv.pidsumok.json').read_text(encoding='utf-8'))
         self.assertTrue(any('неповний збіг' in u for u in j['poperedzhennia']), j['poperedzhennia'])
-        self.assertEqual([z['zapys'] for z in j['suddia_zapysy']],['Вовк С. В.'])
+        self.assertEqual(j['suddia_zapysy'],[{'zapys':'Вовк С. В.','zbig':'неповний'}])   # рецензія R4: рівень збігу
 
     def test_40_flags(self):
         r = self.cli('doc','--id','149999999','--svizhe')
