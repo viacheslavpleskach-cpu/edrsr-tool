@@ -34,6 +34,8 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.6 (21.12.2026): коли версію піднято заново від main (крок 4), старий номер замінюється новим і в повідомленні
+свого коміту, як у CHANGELOG.md (раніше журнал комітів розходився з плагіном: «Плагін 1.76.1» у коміті 1.77.1).
 1.5 (20.12.2026): після коду 0 — час перевірки (Київ) і коміт origin/main, на якому її зроблено, і перелік файлів,
 які після початку роботи змінювали і свої коміти, і інші чати (злилися чисто, але варто назвати в питанні про push).
 Між перевіркою і push інший чат може змінити main (20.12.2026: 8fc4e0f з'явився через 13 хв після перевірки) —
@@ -328,8 +330,14 @@ def perevirka(testy=False):
                             t = t.replace(l, l.replace(stara_moia, nova), 1)
                     (KORIN / f).write_text(t, encoding="utf-8")
             git("add", "-A")
-            git("commit", "-q", "--amend", "--no-edit")
-            povidomlennia.append(f"версію піднято заново від main: {main_v} → {nova} ({krok}; у своєму коміті була {stara_moia})")
+            msg = git("log", "-1", "--format=%B")
+            nove_msg = re.sub(r"(?<![\d.])" + re.escape(stara_moia) + r"(?![\d])", nova, msg) if stara_moia and stara_moia != nova else msg
+            if nove_msg != msg:   # 1.6: номер версії й у повідомленні коміту, як у CHANGELOG.md
+                git("commit", "-q", "--amend", "-m", nove_msg.rstrip("\n"))
+            else:
+                git("commit", "-q", "--amend", "--no-edit")
+            povidomlennia.append(f"версію піднято заново від main: {main_v} → {nova} ({krok}; у своєму коміті була {stara_moia})"
+                                 + ("; номер виправлено й у повідомленні коміту" if nove_msg != msg else ""))
         r = subprocess.run([sys.executable, "-I", str(SKIL / "versiia.py"), "--perevirka", git("rev-parse", "origin/main").strip()],
                            capture_output=True, text=True)
         if r.returncode != 0:
