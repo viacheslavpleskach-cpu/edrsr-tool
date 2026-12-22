@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.3 (22.12.2026): файли індексу й покажчика ЄРДР у кеші
+Автор: В'ячеслав Плескач. Версія 4.8.4 (22.12.2026; штучні вади, mutatsii.py зі sdi-tools): річний архів — перехід на інше
+джерело після невдалого завантаження (архів ДСА новіший, але взято портал чи навпаки) — з попередженням у кожному запуску, а не
+лише назвою джерела; --case-file — перелік справ в одному рядку (через кому, крапку з комою, табуляцію) читається весь, лапки
+CSV знімаються, таблиця без колонки з номерами справ — зупинка; --court, --kind, --form, --cat, --instance з кодом, якого немає в
+реєстрі, — попередження (раніше «0 документів» без пояснення). Версія 4.8.3 (22.12.2026): файли індексу й покажчика ЄРДР у кеші
 звіряються за SHA-256, а не лише за розміром; змінений файл завантажується знову. Версія 4.8.2 (22.12.2026; самоперевірка на види вад аудиту практики): порожні, обрізані чи не
 того типу службові файли — рік у кеші (розміри файлів — .rozmiry.json), .perevireno.json, префікси судів, підсумок, маніфест
 текстів, опис індексу й покажчика ЄРДР — готуються знову або дають зупинку з причиною, а не traceback (раніше команда з таким
@@ -182,7 +186,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.3'
+VERSION = '4.8.4'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -372,7 +376,7 @@ def portal_pkg(year, quick=False):
             try:
                 return json.loads(http_get(u, 60))['result']
             except Exception:
-                if att == 0:
+                if att == 0 and not quick:           # 4.8.4: quick справді без очікування
                     time.sleep(15)
         raise IOError('data.gov.ua не відповідає')
     if year in PORTAL:
@@ -738,10 +742,15 @@ def _year_dir(year, local=None):
                   f'взято сайт ДСА; чи свіжіший він, не встановлено', dodaty=True)
     elif cands and cands[0]['dz'] == 'portal' and SOURCE == 'auto':
         uvaga(f'[{year}] сайт ДСА недоступний ({errs[-1] if errs else "?"}) — беру архів із data.gov.ua (може бути застарілим)')
-    for c in cands:
+    for n_, c in enumerate(cands):
+        if n_:                                       # 4.8.4: раніше на друге джерело переходило мовчки
+            uvaga(f'[{year}] {errs[-1]} — взято інше джерело: {c["label"]} (може бути старішим)')
+        # 4.8.4: «перевірено» на 6 год — лише коли відповіло основне джерело; інакше наступні запуски мовчали б про стару версію
+        zvireno = not n_ and not (SOURCE == 'auto' and len(cands) == 1 and c['dz'] == 'portal')
         try:
             if cached == c['stamp']:
-                zapysaty_perevirku(d, c['label'])
+                if zvireno:
+                    zapysaty_perevirku(d, c['label'])
                 return d, c['label']
             with year_lock(year):
                 if cached_stamp(d) != c['stamp']:    # поки чекали замка, архів міг завантажити інший процес
@@ -751,7 +760,8 @@ def _year_dir(year, local=None):
                     finally:
                         if os.path.exists(z):
                             os.remove(z)
-            zapysaty_perevirku(d, c['label'])
+            if zvireno:
+                zapysaty_perevirku(d, c['label'])
             return d, c['label']
         except Exception as e:
             errs.append(f'{"сайт ДСА" if c["dz"] == "dsa" else "data.gov.ua"} (завантаження): {str(e)[:100]}')
@@ -1535,7 +1545,9 @@ def ix_lst(paths):
 
 def spravy_z_failu(path):
     """4.1: номери справ з файла — TSV/CSV з колонкою case_number, cause_num або «номер справи» (вивід
-    protokoly_poshuk.py, stan_poshuk.py, meta), інакше — перша колонка; або простий список, по номеру в рядку."""
+    protokoly_poshuk.py, stan_poshuk.py, meta), інакше — перша колонка; або простий список: по номеру в рядку чи через кому,
+    крапку з комою, табуляцію. 4.8.4: перелік в одному рядку — усі номери (раніше лише перший або жодного); лапки CSV
+    знімаються; таблиця без колонки з номерами справ — зупинка (раніше шукало за чужою колонкою: «0 документів»)."""
     with open(path, encoding='utf-8-sig', newline='') as f:
         tekst = f.read()
     rjadky = [r for r in tekst.splitlines() if r.strip()]
@@ -1543,14 +1555,42 @@ def spravy_z_failu(path):
         return []
     rozd = '\t' if '\t' in rjadky[0] else (';' if ';' in rjadky[0] else (',' if ',' in rjadky[0] and '/' not in rjadky[0] else None))
     if rozd:
-        shapka = [h.strip().lower() for h in rjadky[0].split(rozd)]
-        kol = next((shapka.index(h) for h in ('case_number', 'cause_num', 'номер справи', 'nomer_spravy', 'sprava')
+        import io
+        csv.field_size_limit(1 << 30)
+        lapky = csv.QUOTE_NONE if tekst.count('"') % 2 else csv.QUOTE_MINIMAL      # непарна лапка — просто знак, а не початок поля
+        tabl = [r for r in csv.reader(io.StringIO(tekst, newline=''), delimiter=rozd, quoting=lapky) if any(c.strip() for c in r)]
+        shapka = [h.strip().lower() for h in tabl[0]]
+        kol = next((shapka.index(h) for h in ('case_number', 'cause_num', 'номер справи', '№ справи', 'nomer_spravy', 'sprava', 'справа', 'case')
                     if h in shapka), None)
-        dani = [r.split(rozd) for r in (rjadky[1:] if kol is not None or not re.search(r'\d', rjadky[0]) else rjadky)]
-        vals = [r[kol or 0].strip() for r in dani if len(r) > (kol or 0)]
+        nomer = lambda c: bool(re.search(r'\d\s*[/-]', c))
+        if kol is None and all('/' in c and nomer(c) for c in tabl[0] if c.strip()) and sum(bool(c.strip()) for c in tabl[0]) > 1:
+            vals = [c.strip() for r in tabl for c in r]             # перелік номерів, а не таблиця
+        else:
+            dani = tabl[1:] if kol is not None or not re.search(r'\d', ' '.join(tabl[0])) else tabl
+            vals = [r[kol or 0].strip() for r in dani if len(r) > (kol or 0)]
+            if kol is None and not any(nomer(v) for v in vals):
+                sys.exit(f'{path}: немає колонки з номерами справ (case_number, cause_num чи «номер справи»); колонки: '
+                         + ', '.join(tabl[0][:8]))
     else:
-        vals = [r.strip() for r in rjadky]
+        vals = [v.strip() for r in rjadky for v in re.split('[,;]', r)]
     return list(dict.fromkeys(v for v in vals if v and re.search(r'\d', v)))
+
+
+def nevidomi_kody(con, a, cols, rows, sudy):
+    """4.8.4: код фільтра, якого немає ні в довіднику, ні серед знайдених документів, — попередження (раніше «Відібрано 0
+    документів» без пояснення: --court 757 — префікс номера справи, а код суду — 2606; --form ухвала замість 5)."""
+    for kliuch, tabl, kol, kody in (('--court', 'courts', 'court_code', sudy), ('--kind', 'kinds', 'justice_kind', a.kind), ('--form', 'forms', 'judgment_code', a.form),
+                                    ('--cat', 'cats', 'category_code', getattr(a, 'cat', None)), ('--instance', 'inst', 'instance_code', getattr(a, 'instance', None))):
+        kody = [k.strip() for k in (kody.split(',') if isinstance(kody, str) else kody or []) if k.strip()]
+        if not kody:
+            continue
+        ye = {str(r[0]) for r in con.execute(f'SELECT {kol} FROM {tabl}').fetchall()}
+        if kol in cols:
+            ye |= {r[cols.index(kol)] for r in rows}
+        nemaie = [k for k in dict.fromkeys(kody) if k not in ye]
+        if nemaie:
+            uvaga(f'{kliuch} {", ".join(nemaie)}: такого коду немає в довіднику реєстру — документів за ним не знайдено, але це не '
+                  'означає, що їх немає' + (' (код суду — 4 цифри, не префікс номера справи: edrsr.py courts --name «…»)' if kliuch == '--court' else ''))
 
 
 def cmd_meta(a):
@@ -1675,6 +1715,7 @@ def cmd_meta(a):
     if cs and not like:
         ci = cols.index('cause_num')
         inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+    nevidomi_kody(con, a, cols, rows, court_codes)
     write_tsv(a.out, cols, rows)
     log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     if vyl:
@@ -2075,6 +2116,7 @@ def cmd_nove(a):
     if cs and not like:
         ci = cols.index('cause_num')
         inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+    nevidomi_kody(con, a, cols, rows, court_codes)
     write_tsv(a.out, cols, rows)
     log(f'Оприлюднено з {vid}: {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     if vyl and not a.include_removed:

@@ -5,7 +5,7 @@ description: "Судові дані з відкритих даних: рішен
 
 # ЄДРСР: вибірка судових рішень з відкритих даних
 
-Автор: В'ячеслав Плескач. Скіл версії 6.12.8 (22.12.2026), скрипт `edrsr.py` 4.8.0. Історія версій — `CHANGELOG.md` теки скіла.
+Автор: В'ячеслав Плескач. Скіл версії 6.12.9 (22.12.2026), скрипт `edrsr.py` 4.8.4. Історія версій — `CHANGELOG.md` теки скіла.
 
 Скіл постачається плагіном «edrsr-court-decisions» з публічного репозиторію https://github.com/viacheslavpleskach-cpu/edrsr-tool; claude.ai оновлює його сам після push (запасний шлях — ZIP скіла з Releases). Скрипт змінювати лише в репозиторії; після зміни — оновити копію в плагіні (`bash skil/zibraty.sh <тека> --onovyty-plahin`) і підняти `version` у `plugin.json`. Копія для скриптів sdi-tools — `edrsr_vybirka.py` у репозиторії sdi-tools.
 
@@ -58,7 +58,7 @@ python3 -c "import duckdb, striprtf, openpyxl, pypdf" || python3 -m pip install 
 |---|---|
 | Знайти суд і його код | `courts --name "Печерський"`; за префіксом — `courts --prefix 757`; ліквідований суд — `courts --prefix 640 --year 2022` |
 | Усі рішення у справі | `meta --case "757/28368/24-к" --out sprava.tsv` (роки — від року в номері до поточного; інший проміжок — `--years`) |
-| Рішення у справах із файла | `meta --case-file spravy.tsv --court 4874 --years 2025-2026 --out r.tsv` (TSV/CSV з колонкою `case_number` чи `cause_num` або список по номеру в рядку) |
+| Рішення у справах із файла | `meta --case-file spravy.tsv --court 4874 --years 2025-2026 --out r.tsv` (TSV/CSV з колонкою `case_number` чи `cause_num` або список: по номеру в рядку чи через кому) |
 | Рішення судді за період | `meta --years 2024-2026 --court-name "Печерський районний" --judge "Вовк Сергій Володимирович" --kind 2 --form 5 --from 2024-01-01 --to 2026-10-31 --out suddia.tsv` |
 | Рішення, де суддя — член колегії, а не доповідач | 1) `python3 -I /home/claude/sdi-tools/protokoly_poshuk.py --judge "Прізвище І.Б." --uchasnyk --court <код> --from … --to … --out kol.tsv` (протоколи з 28.04.2021 — покажчик protokoly-indeks, частина 2; скрипти — частина 2, крок 0); 2) `meta --case-file kol.tsv --court <код> --years … --out kol_rishennia.tsv` |
 | Рішення за посиланням чи id | `doc --id "https://reyestr.court.gov.ua/Review/133055529, 138113059" --out doc.tsv` |
