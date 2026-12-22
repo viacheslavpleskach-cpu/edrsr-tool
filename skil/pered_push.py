@@ -23,6 +23,9 @@
      доповнюється (--amend, лише свій ненадісланий коміт). Потім `versiia.py --perevirka origin/main` і перевірка,
      що номер нової версії є в журналі рівно в одному записі.
   5. Автор кожного ненадісланого коміту — В'ячеслав Плескач.
+  7. Версії окремих скриптів (1.7): у своїх змінених *.py з константою VERSION / VERSIIA / VERSIA / __version__ номер у
+     заголовку («Версія X.Y.Z (дата)») і константа мають збігатися. Перевіряється лише те, що змінили свої коміти; скрипти
+     без константи або без номерів у заголовку пропускаються. Розбіжність — код 1 з переліком.
   6. Процеси GitHub Actions (1.3): кожен .github/workflows/*.yml розбирається як YAML, команди кроків `run` з оболонкою
      bash/sh — `bash -n`, з оболонкою python — compile(); вирази ${{ … }} перед перевіркою замінюються заглушкою
      (GitHub підставляє їх до запуску оболонки). Нічого не виконується. Помилка — код 1 з переліком кроків.
@@ -34,6 +37,8 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.7 (22.12.2026; реєстр пропозицій, № 262): крок 7 — константа версії скрипта проти заголовка. У protokoly_poshuk.py 2.3.1
+константа лишалася «2.3.0», тож межі перевірки й записи кешу називали не ту версію.
 1.6 (21.12.2026): коли версію піднято заново від main (крок 4), старий номер замінюється новим і в повідомленні
 свого коміту, як у CHANGELOG.md (раніше журнал комітів розходився з плагіном: «Плагін 1.76.1» у коміті 1.77.1).
 1.5 (20.12.2026): після коду 0 — час перевірки (Київ) і коміт origin/main, на якому її зроблено, і перелік файлів,
@@ -80,6 +85,41 @@ RE_PLUGIN = re.compile(r'("version"\s*:\s*")[^"]*(")')
 # 1.2: версія окремого скрипта — константа і «Версія X.Y.Z (дата)» у тексті
 RE_SKRYPT_KONST = re.compile(r"(?m)^([ \t]*(?:VERSION|VERSIIA|VERSIA|__version__)[ \t]*=[ \t]*)(['\"])[^'\"\n]*\2")
 RE_SKRYPT_TEKST = re.compile(r"Версія \d+(?:\.\d+){1,2}(?: \(\d{2}\.\d{2}\.\d{4}\))?")
+
+
+RE_KONSTANTA = re.compile(r"(?m)^(VERSION|VERSIIA|VERSIA|__version__)[ \t]*=[ \t]*['\"](\d+(?:\.\d+)+)['\"]")   # 1.7
+RE_ZAHOLOVOK_V = re.compile(r"Версія\s+(\d+(?:\.\d+)+)\s*\((?=\d{2}\.\d{2}\.\d{4})")
+
+
+def versiia_skryptu_pomylka(stare, nove):
+    """1.7 (№ 262): пояснення, якщо свої зміни розвели константу версії і заголовок скрипта, інакше ''. stare — текст у main
+    (None — файл новий). Нові записи «Версія X.Y.Z (дата)» мають бути не новішими за константу; нова константа має бути
+    названа в заголовку, якщо заголовок узагалі веде номери цього скрипта."""
+    import ast
+
+    def zaholovok(t):
+        try:
+            return ast.get_docstring(ast.parse(t), clean=False) or ""
+        except SyntaxError:
+            return ""
+
+    def chysla(v):
+        x = [int(n) for n in v.split(".")]
+        while len(x) > 1 and x[-1] == 0:
+            x.pop()
+        return x
+    m = RE_KONSTANTA.search(nove)
+    if not m:
+        return ""
+    nazva, k = m.groups()
+    zah, zah0 = zaholovok(nove), zaholovok(stare or "")
+    novi = [v for v in RE_ZAHOLOVOK_V.findall(zah) if v not in RE_ZAHOLOVOK_V.findall(zah0)]
+    if novi and chysla(max(novi, key=chysla)) > chysla(k):
+        return f"у заголовку — версія {max(novi, key=chysla)}, а {nazva} = {k}"
+    m0 = RE_KONSTANTA.search(stare or "")
+    if m0 and m0[2] != k and m0[2] in zah0 and not re.search(r"(?<![\d.])" + re.escape(k) + r"(?![\d]|\.\d)", zah):
+        return f"{nazva} = {k}, а в заголовку цієї версії немає"
+    return ""
 
 
 VYRAZ = re.compile(r"\$\{\{.*?\}\}", re.S)   # 1.3: вираз GitHub Actions — підставляється до запуску оболонки
@@ -352,6 +392,12 @@ def perevirka(testy=False):
     p6 = krok_procesiv(zminy("origin/main", "HEAD"))
     if p6:
         povidomlennia.append(p6)
+    # 7. константа версії скрипта проти заголовка (1.7, № 262)
+    versii = [f"  {f}: {x}" for f in zminy("origin/main", "HEAD") if f.endswith(".py")
+              for x in [versiia_skryptu_pomylka(pokaz("origin/main", f), pokaz("HEAD", f) or "")] if x]
+    if versii:
+        raise Zupynka(1, "Версія скрипта в заголовку і в константі різна (копію з іншого репозиторію виправити в джерелі):\n"
+                      + "\n".join(versii))
     # 5. автори
     chuzhi_avtory = [l for l in git("log", "--format=%h|%an|%ae|%s", "origin/main..HEAD").splitlines()
                      if tuple(l.split("|")[1:3]) != AVTOR]
