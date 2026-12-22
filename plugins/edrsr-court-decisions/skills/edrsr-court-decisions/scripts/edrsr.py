@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.1 (22.12.2026): поточний рік — за Києвом, а не за годинником сервера (UTC); вибірки не змінилися.
+Автор: В'ячеслав Плескач. Версія 4.8.2 (22.12.2026; самоперевірка на види вад аудиту практики): порожні, обрізані чи не
+того типу службові файли — рік у кеші (розміри файлів — .rozmiry.json), .perevireno.json, префікси судів, підсумок, маніфест
+текстів, опис індексу й покажчика ЄРДР — готуються знову або дають зупинку з причиною, а не traceback (раніше команда з таким
+роком падала, доки кеш не вилучали вручну); вибірки не змінилися. Версія 4.8.1 (22.12.2026): поточний рік — за Києвом, а не за годинником сервера (UTC); вибірки не змінилися.
 Версія 4.8.0 (21.12.2026; незалежний аудит ЄДРСР, рецензія R4, № 53–55, патч аудитора: nove з індексу
 звіряє novi_dni з незалежним переліком днів джерела dni_dzherela (збирач edrsr_indeks.py 1.4.0) — розбіжність зупиняє, опис
 без переліку — попередження «нульові дні є припущенням» (№ 54); завершення акта підтверджують щонайменше два слова після
@@ -178,7 +181,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.1'
+VERSION = '4.8.2'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -512,9 +515,33 @@ def _thread_lock(year):
         yield
 
 
+ROZMIRY = '.rozmiry.json'      # 4.8.2: назви й розміри файлів теки року, записані після побудови
+
+
 def cached_stamp(d):
-    st = os.path.join(d, '.stamp')
-    return open(st, encoding='utf-8').read() if os.path.exists(st) and os.path.exists(os.path.join(d, 'documents.parquet')) else ''
+    """Версія року в кеші; '' — року немає або його файли порожні чи обрізані (втрата живлення: fsync не викликається) — тоді
+    рік готується знову. До 4.8.2 кожна команда з таким роком падала, доки кеш не вилучали вручну."""
+    st, pq = os.path.join(d, '.stamp'), os.path.join(d, 'documents.parquet')
+    if not (os.path.exists(st) and os.path.exists(pq)):
+        return ''
+    try:
+        with open(os.path.join(d, ROZMIRY), encoding='utf-8') as f:
+            rozmiry = json.load(f)
+        tsilyi = all(os.path.getsize(os.path.join(d, n)) == r for n, r in rozmiry.items())
+    except FileNotFoundError as e:
+        if os.path.basename(e.filename or '') != ROZMIRY:
+            tsilyi = False                         # немає файла, названого в переліку
+        else:                                      # тека, підготовлена до 4.8.2: лише ознаки цілого parquet
+            with open(pq, 'rb') as f:
+                f.seek(max(0, os.path.getsize(pq) - 4))
+                tsilyi = f.read() == b'PAR1'
+    except (OSError, ValueError, AttributeError):
+        tsilyi = False
+    if not tsilyi:
+        uvaga(f'кеш року {os.path.basename(d)} пошкоджений (файл порожній чи обрізаний) — рік потрібно підготувати знову')
+        return ''
+    with open(st, encoding='utf-8') as f:
+        return f.read()
 
 
 def perevirka_arkhivu(zf, tmp, zpath):
@@ -577,6 +604,9 @@ def build_year(zpath, d, stamp, year):
     json.dump({'min': mezhi[0], 'max': mezhi[1], 'n': mezhi[2], 'cols': cols}, open(os.path.join(tmp, '.mezhi.json'), 'w'))
     with open(os.path.join(tmp, '.stamp'), 'w', encoding='utf-8') as f:
         f.write(stamp)
+    rozmiry = {n: os.path.getsize(os.path.join(tmp, n)) for n in sorted(os.listdir(tmp)) if os.path.isfile(os.path.join(tmp, n))}
+    with open(os.path.join(tmp, ROZMIRY), 'w', encoding='utf-8') as f:
+        json.dump(rozmiry, f, ensure_ascii=False)
     old = f'{d}.old.{os.getpid()}'
     if os.path.exists(d):
         os.replace(d, old)      # стару теку відсуваємо, нову ставимо одним перейменуванням
@@ -618,12 +648,13 @@ def nedavno_pereviryty(d):
     if SVIZHE:
         return None
     try:
-        p = json.load(open(_perevirka_path(d), encoding='utf-8'))
-    except Exception:
+        with open(_perevirka_path(d), encoding='utf-8') as f:
+            p = json.load(f)
+        if p['dzherelo'] != SOURCE or p['stamp'] != cached_stamp(d) or time.time() - p['ts'] > PEREVIRKA_H * 3600:
+            return None
+        return f"{p['label']}; версію в джерелі перевірено {kyiv(p['ts'])} (повторна перевірка — --svizhe)"
+    except Exception:                              # немає, порожній, обрізаний чи не того типу — версію перевірити в джерелі
         return None
-    if p.get('dzherelo') != SOURCE or p.get('stamp') != cached_stamp(d) or time.time() - p['ts'] > PEREVIRKA_H * 3600:
-        return None
-    return f"{p['label']}; версію в джерелі перевірено {kyiv(p['ts'])} (повторна перевірка — --svizhe)"
 
 
 def year_dir(year, local=None):
@@ -981,7 +1012,14 @@ def cmd_courts(a):
     con = duckdb.connect()
     load_dicts(con, d)
     idx = os.path.join(CACHE, f'prefiksy_{year}.tsv')
-    if not os.path.exists(idx) or os.path.getmtime(idx) < os.path.getmtime(os.path.join(d, '.stamp')):
+    chytaty_idx = f"CREATE OR REPLACE TABLE pref AS SELECT court_code, pre, share FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)"
+    try:                                           # порожній чи обрізаний файл префіксів — обчислити знову (4.8.2)
+        svizhyi = os.path.getmtime(idx) >= os.path.getmtime(os.path.join(d, '.stamp'))
+        if svizhyi:
+            con.execute(chytaty_idx)
+    except (OSError, duckdb.Error):
+        svizhyi = False
+    if not svizhyi:
         log('Обчислюю префікси номерів справ за судами (один раз на рік архіву)…')
         idx_tmp = f'{idx}.{os.getpid()}'
         con.execute(f"""COPY (WITH p AS (SELECT court_code, split_part(cause_num,'/',1) pre, count(*) n
@@ -990,7 +1028,7 @@ def cmd_courts(a):
                     SELECT court_code, pre, round(100.0*n/tot,1) share FROM p JOIN t USING(court_code)
                     QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC)=1) TO '{idx_tmp}' (DELIMITER '\t', HEADER)""")
         os.replace(idx_tmp, idx)
-    con.execute(f"CREATE TABLE pref AS SELECT * FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)")
+        con.execute(chytaty_idx)
     w, notes = [], []
     if a.name:
         found, notes = find_courts(con, a.name)
@@ -1242,7 +1280,10 @@ def write_pidsumok(out, komanda, used, **dani):
 
 def onovyty_pidsumok(path, **dani):
     try:
-        p = json.load(open(path, encoding='utf-8'))
+        with open(path, encoding='utf-8') as f:
+            p = json.load(f)
+        if not isinstance(p, dict):
+            raise ValueError('не словник')
     except FileNotFoundError:
         p = {'versiia': VERSION, 'pidsumok_poperednioho_etapu': 'немає — підсумок створено заново'}
     except Exception as e:                      # 4.3.0 (№ 25): непридатний підсумок не пропускається мовчки
@@ -1300,6 +1341,10 @@ def indeks():
             base = ('url', meta['repo'])
         if meta.get('format') != 1 or not meta.get('chastyny'):
             raise ValueError(f"невідомий формат індексу {meta.get('format')}")
+        for name, ch in meta['chastyny'].items():
+            if not (isinstance(ch['zibrano_utc'], (int, float)) and isinstance(ch['zibrano'], str)
+                    and isinstance(ch['files'], dict) and isinstance(ch['tag'], str) and ch['roky'][0] <= ch['roky'][-1]):
+                raise ValueError(f'опис частини {name} — не того типу')
     except Exception as e:
         _IX = False
         msg = f'індекс недоступний ({str(e)[:100]}) — вибірка з річних архівів'
@@ -2094,7 +2139,10 @@ def manifest_tekstiv(d):
     if not isinstance(m, dict) or m.get('format') != MANIFEST_FORMAT or not isinstance(m.get('teksty'), dict):
         uvaga(f'маніфест текстів {p} невідомого формату — усі тексти теки вважаються неперевіреними')
         return porozhnii
-    m.setdefault('pdf', {})
+    if not isinstance(m.setdefault('pdf', {}), dict):
+        m['pdf'] = {}
+    for vyd in ('teksty', 'pdf'):                   # запис не того типу — як відсутній: текст не вважається перевіреним
+        m[vyd] = {k: v for k, v in m[vyd].items() if isinstance(v, dict)}
     return m
 
 
@@ -2994,7 +3042,10 @@ def cmd_zatrymka(a):
     try:
         with open(a.out + '.pidsumok.json', encoding='utf-8') as fh:
             pid_sud = json.load(fh)
+        if not isinstance(pid_sud, dict):
+            raise ValueError('не словник')
     except Exception as e:
+        pid_sud = {}
         uvaga(f'підсумок вибірки суду {a.out}.pidsumok.json непридатний ({str(e)[:60]}) — джерела не перенесено')
     vyl_sud = pid_sud.get('vylucheno_status0')
     if vyl_sud:
@@ -3409,6 +3460,10 @@ def erdr_ix_teka():
             base = ('url', meta['repo'])
     except Exception as e:
         sys.exit(f'Покажчик ЄРДР недоступний ({str(e)[:120]}). Без покажчика — erdr --in <вибірка> --dir <тексти>.')
+    if not isinstance(meta, dict) or meta.get('format') == 1 and not (
+            isinstance(meta.get('tag'), str) and isinstance(meta.get('files'), dict)
+            and all(isinstance(i, dict) and 'bytes' in i and 'sha256' in i for i in meta['files'].values())):
+        sys.exit('Покажчик ЄРДР: опис (erdr_meta.json) непридатний — не той тип даних. Без покажчика — erdr --in <вибірка> --dir <тексти>.')
     if meta.get('format') != 1:
         sys.exit(f"Невідомий формат покажчика ЄРДР: {meta.get('format')} — оновіть edrsr.py")
     d = os.path.join(CACHE, 'erdr', meta['tag'])
