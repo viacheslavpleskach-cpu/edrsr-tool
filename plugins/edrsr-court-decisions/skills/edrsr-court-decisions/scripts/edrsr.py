@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.6 (22.12.2026): --case-file — номери через пробіл в одному рядку й номери в лапках без ком
+Автор: В'ячеслав Плескач. Версія 4.8.7 (22.12.2026; реєстр пропозицій № 334): --case-file — розбір файла спільний із
+protokoly_poshuk.py (nomery_z_tekstu); два номери через кому в одній клітинці, «справа № …», CSV із заголовком «№ з/п» — без втрат.
+Версія 4.8.6 (22.12.2026): --case-file — номери через пробіл в одному рядку й номери в лапках без ком
 знаходяться (раніше — «Відібрано 0 документів»).
 Версія 4.8.5 (22.12.2026; реєстр пропозицій № 329): erdr — «проваджень №», «проваджені №», «кп №», «к/п №»,
 «к.п. №» теж контекст ЄРДР (тип зв'язку) і початок описки. Версія 4.8.4 (22.12.2026; штучні вади, mutatsii.py зі sdi-tools): річний архів — перехід на інше
@@ -181,7 +183,7 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
     можна також покласти в теку і передати --local <тека>.
 Залежності (ставляться окремим кроком, див. README): duckdb, striprtf, openpyxl, pypdf; для PDF — LibreOffice (soffice).
 """
-import argparse, collections, contextlib, csv, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, urllib.parse, ssl, zipfile, glob
+import argparse, collections, contextlib, csv, io, json, os, re, shutil, subprocess, sys, threading, time, urllib.request, urllib.parse, ssl, zipfile, glob
 from concurrent.futures import ThreadPoolExecutor
 try:                      # 3.11: Windows (ПК) — замок через msvcrt
     import fcntl
@@ -189,7 +191,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.6'
+VERSION = '4.8.7'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1546,43 +1548,51 @@ def ix_lst(paths):
     return '[' + ','.join(sq(p) for p in paths) + ']'
 
 
-NOMER_SPRAVY = re.compile(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)')
+KOLONKY_SPRAVY = ('case_number', 'cause_num', 'номер справи', '№ справи', 'nomer_spravy', 'sprava', 'справа', 'case')
 
 
-def spravy_z_failu(path):
-    """4.1: номери справ з файла — TSV/CSV з колонкою case_number, cause_num або «номер справи» (вивід
-    protokoly_poshuk.py, stan_poshuk.py, meta), інакше — перша колонка; або простий список: по номеру в рядку чи через кому,
-    крапку з комою, табуляцію. 4.8.4: перелік в одному рядку — усі номери (раніше лише перший або жодного); лапки CSV
-    знімаються; таблиця без колонки з номерами справ — зупинка (раніше шукало за чужою колонкою: «0 документів»)."""
-    with open(path, encoding='utf-8-sig', newline='') as f:
-        tekst = f.read()
+def nomery_z_tekstu(tekst):
+    """Номери справ із тексту файла → (номери без повторів, заголовки таблиці без колонки з номерами справ або None).
+    Файл — таблиця TSV/CSV з колонкою номера справи (KOLONKY_SPRAVY; регістр байдужий) чи без неї (тоді перша колонка), або
+    перелік: по номеру в рядку чи кілька через кому, «;», табуляцію, пробіл. Лапки й «справа №» — не частина номера.
+    Та сама функція, рядок у рядок, — в edrsr.py (edrsr-tool) і kliuch_spravy.py (sdi-tools); рівність перевіряє
+    tests/test_fail_sprav.py у sdi-tools. Змінювати в обох."""
     rjadky = [r for r in tekst.splitlines() if r.strip()]
     if not rjadky:
-        return []
-    rozd = '\t' if '\t' in rjadky[0] else (';' if ';' in rjadky[0] else (',' if ',' in rjadky[0] and '/' not in rjadky[0] else None))
+        return [], None
+    persh, bez_kolonky = rjadky[0], None
+    rozd = '\t' if '\t' in persh else ';' if ';' in persh else ',' if ',' in persh and not re.search(r'\d\s*/\s*\d', persh) else None
     if rozd:
-        import io
         csv.field_size_limit(1 << 30)
         lapky = csv.QUOTE_NONE if tekst.count('"') % 2 else csv.QUOTE_MINIMAL      # непарна лапка — просто знак, а не початок поля
         tabl = [r for r in csv.reader(io.StringIO(tekst, newline=''), delimiter=rozd, quoting=lapky) if any(c.strip() for c in r)]
         shapka = [h.strip().lower() for h in tabl[0]]
-        kol = next((shapka.index(h) for h in ('case_number', 'cause_num', 'номер справи', '№ справи', 'nomer_spravy', 'sprava', 'справа', 'case')
-                    if h in shapka), None)
-        nomer = lambda c: bool(re.search(r'\d\s*[/-]', c))
-        if kol is None and all('/' in c and nomer(c) for c in tabl[0] if c.strip()) and sum(bool(c.strip()) for c in tabl[0]) > 1:
-            vals = [c.strip() for r in tabl for c in r]             # перелік номерів, а не таблиця
+        kol = next((shapka.index(h) for h in KOLONKY_SPRAVY if h in shapka), None)
+        persha = [c for c in tabl[0] if c.strip()]
+        if kol is None and len(persha) > 1 and all(re.search(r'\d\s*[/-]', c) and '/' in c for c in persha):
+            vals = [c for r in tabl for c in r]                     # перелік номерів, а не таблиця
         else:
             dani = tabl[1:] if kol is not None or not re.search(r'\d', ' '.join(tabl[0])) else tabl
-            vals = [r[kol or 0].strip() for r in dani if len(r) > (kol or 0)]
-            if kol is None and not any(nomer(v) for v in vals):
-                sys.exit(f'{path}: немає колонки з номерами справ (case_number, cause_num чи «номер справи»); колонки: '
-                         + ', '.join(tabl[0][:8]))
+            vals = [r[kol or 0] for r in dani if len(r) > (kol or 0)]
+            bez_kolonky = None if kol is not None else [h.strip() for h in tabl[0]]
     else:
-        vals = [v.strip() for r in rjadky for v in re.split('[,;]', r)]
-    # 4.8.6: лапки — не частина номера; «757/1/24-к 757/2/24-к» через пробіл — два номери (раніше — один неіснуючий: 0 документів)
-    vals = [v.strip(' \t"«»“”„') for v in vals]
-    vals = [x.strip('"«»“”„') for v in vals for x in (v.split() if len(NOMER_SPRAVY.findall(v)) > 1 else [v])]
-    return list(dict.fromkeys(v for v in vals if v and re.search(r'\d', v)))
+        vals = [v for r in rjadky for v in re.split('[,;]', r)]
+    nomery = []
+    for v in vals:
+        v = re.sub(r'^[\s"«“„]*(?:справ[аиу]\b)?\s*№?\s*', '', v, flags=re.I)
+        kilka = len(re.findall(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)', v)) > 1            # «757/1/24-к 757/2/24» — два номери
+        nomery += [x.strip('"«»“”„()') for x in re.split(r'[\s,;№]+', v)] if kilka else [v.strip(' \t"«»“”„')]
+    return list(dict.fromkeys(x for x in nomery if re.search(r'\d', x))), bez_kolonky
+
+
+def spravy_z_failu(path):
+    """4.1: номери справ з файла (4.8.7: розбір — nomery_z_tekstu, спільний із protokoly_poshuk.py). Таблиця без колонки з номерами
+    справ — береться перша колонка, якщо в ній номери, інакше зупинка (до 4.8.4 — «0 документів»)."""
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        nomery, bez_kolonky = nomery_z_tekstu(f.read())
+    if bez_kolonky and not any(re.search(r'\d\s*[/-]', x) for x in nomery):
+        sys.exit(f'{path}: немає колонки з номерами справ (case_number, cause_num чи «номер справи»); колонки: ' + ', '.join(bez_kolonky[:8]))
+    return nomery
 
 
 def nevidomi_kody(con, a, cols, rows, sudy):
