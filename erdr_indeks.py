@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.11.0 (23.12.2026; реєстр пропозицій № 329): dorakhunok --pereglianuty-nepidtverdzheni —
+Автор: В'ячеслав Плескач. Версія 1.12.0 (23.12.2026; реєстр пропозицій № 341): команда porivniaty — порівняння двох
+релізів покажчика (лише читання). Версія 1.11.0 (23.12.2026; реєстр пропозицій № 329): dorakhunok --pereglianuty-nepidtverdzheni —
 дострокова звірка документів, у парах яких є зв'язок без контексту ЄРДР (zviazok = 'kandydat'), щоб після зміни правил
 розбору не чекати щотижневої звірки (до 13 тижнів); розклад і поля щотижневої звірки не змінюються. Версія 1.10.1 (22.12.2026): контекст описок — спільний з edrsr.py 4.8.5. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
 звірка вмісту — за датою звірки документа (cherha_zvirky): пропущена чи невдала неділя надолужується найближчим
@@ -78,6 +79,9 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   publikuj   --dir ТЕКА --repo ВЛАСНИК/РЕПО [--zalyshyty 2] [--lokalno ТЕКА] [--lantsiuh 'РОКИ;РОКИ']
   vidmitka   --repo ВЛАСНИК/РЕПО [--lokalno ТЕКА] — дорахування без змін: лише поле perevireno в erdr_meta.json
              (реліз не публікується), щоб було видно, що дорахування працює («Сторож Judex», крок 2а д))
+  porivniaty --do ДЖЕРЕЛО --pislia ДЖЕРЕЛО [--json ФАЙЛ] — що змінилося між двома релізами: пари, типи зв'язку,
+             документи, описки, чому зникли пари (1.12.0). ДЖЕРЕЛО — тека, тег релізу (e-РРРРММДД-ГГХХ; на GitHub
+             лежать лише два останні) або auto — чинний реліз. Нічого не змінює й не публікує
 Поля erdr_meta.json: tag, zibrano (час збірки релізу за Києвом), perevireno (з 1.2.0: час останнього успішного збору чи
 дорахування за Києвом, також коли змін немає), roky, lantsiuh, kilkist по роках (dokumentiv, z_tekstom,
 ne_zavantazheno, nemaie_failu (з 1.1.0), vylucheno, z_nomerom, par, nomeriv), files.
@@ -94,7 +98,7 @@ import argparse, collections, csv, datetime, glob, hashlib, importlib.util, json
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.11.0'
+VERSION = '1.12.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -947,6 +951,111 @@ def cmd_vidmitka(a):
     log(f'Змін немає — реліз {meta.get("tag")} лишається; {META}: perevireno = {teper}')
 
 
+# ---------------------------------------------------------------- porivniaty (1.12.0, № 341)
+def dzherelo_relizu(dzh, repo, tmp):
+    """Тека з файлами релізу: наявна тека — як є (без запису в неї); тег e-… чи auto — завантажити в tmp зі звіркою sha256."""
+    if os.path.isdir(dzh):
+        if not os.path.exists(os.path.join(dzh, 'erdr.json')):
+            sys.exit(f'У теці {dzh} немає erdr.json — це не реліз покажчика')
+        return os.path.abspath(dzh)
+    if dzh == 'auto':
+        if not zavantazh_bazu('auto', repo, tmp):
+            sys.exit('Чинного релізу немає')
+        return tmp
+    if not re.fullmatch(PREF + r'-\d{8}-\d{4}', dzh):
+        sys.exit(f'Немає такої теки, і це не тег релізу ({PREF}-РРРРММДД-ГГХХ): {dzh}')
+    os.makedirs(tmp, exist_ok=True)
+    baza = f'https://github.com/{repo}/releases/download/{dzh}/'
+    try:
+        opys_ = E.http_get(baza + 'erdr.json', 60)
+    except Exception as e:
+        sys.exit(f'Реліз {dzh} не завантажено ({e}); на GitHub лежать лише два останні релізи')
+    with open(os.path.join(tmp, 'erdr.json'), 'wb') as f:
+        f.write(opys_)
+    for n, info in json.loads(opys_)['files'].items():
+        with open(os.path.join(tmp, n), 'wb') as f:
+            f.write(E.http_get(baza + urllib.request.quote(n), 300))
+        if sha256(os.path.join(tmp, n)) != info['sha256']:
+            sys.exit(f'Файл {n} релізу {dzh} не збігся за sha256')
+    log(f'Реліз {dzh}: {len(json.loads(opys_)["files"])} файлів')
+    return tmp
+
+
+POR_DOK = ('k', 'court_code', 'adjudication_date', 'status', 'tekst', 'nomeriv', 'tekst_sha', 'publikatsiia', 'prydatnist_motyvy')
+
+
+def porivniannia(con, do, pislia):
+    """Зміни між двома теками релізів → словник. Пара — (doc_id, номер); тип NULL — «nevidomo»."""
+    for n, d in (('do', do), ('pi', pislia)):
+        for t, kol in (('pary', ['erdr', 'doc_id', 'zviazok']), ('opysky', ['nomer', 'doc_id']), ('dok', ['doc_id', *POR_DOK])):
+            fs = sorted(glob.glob(os.path.join(d, f'{t}_*.parquet')))
+            if not fs:
+                sys.exit(f'У {d} немає файлів {t}_РРРР.parquet')
+            con.execute(f'CREATE OR REPLACE TEMP TABLE {t}_{n} AS ' + ' UNION ALL '.join(
+                f"SELECT {stari_kolonky(con, f, kol)} FROM read_parquet('{f}')" for f in fs))
+        con.execute(f"UPDATE pary_{n} SET zviazok = 'nevidomo' WHERE zviazok IS NULL")
+
+    def q(sql):
+        return con.execute(sql).fetchall()
+
+    def dva(sql):
+        return [q(sql.format(n))[0][0] for n in ('do', 'pi')]
+
+    def riznytsia(t, kliuch):                              # → [зникло, додалося]
+        return [q(f'SELECT count(*) FROM {t}_{a} ANTI JOIN {t}_{b} USING ({kliuch})')[0][0] for a, b in (('do', 'pi'), ('pi', 'do'))]
+    r = {'dokumentiv': dva('SELECT count(*) FROM dok_{}'), 'dokumenty_znykly_dodalysia': riznytsia('dok', 'doc_id'),
+         'par': dva('SELECT count(*) FROM pary_{}'), 'pary_znykly_dodalysia': riznytsia('pary', 'doc_id, erdr'),
+         'nomeriv': dva('SELECT count(DISTINCT erdr) FROM pary_{}'),
+         'opysok': dva('SELECT count(*) FROM opysky_{}'), 'opysky_znykly_dodalysia': riznytsia('opysky', 'doc_id, nomer')}
+    typy = [dict(q(f'SELECT zviazok, count(*) FROM pary_{n} GROUP BY 1')) for n in ('do', 'pi')]
+    r['typy'] = {t: [typy[0].get(t, 0), typy[1].get(t, 0)] for t in sorted({*typy[0], *typy[1]})}
+    zm = 'FROM pary_do a JOIN pary_pi b USING (doc_id, erdr) WHERE a.zviazok <> b.zviazok'
+    r['zminy_typu'] = [list(x) for x in q(f'SELECT a.zviazok, b.zviazok, count(*) {zm} GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2')]
+    r['dokumentiv_zi_zminoiu_typu'] = q(f'SELECT count(DISTINCT doc_id) {zm}')[0][0]
+    prychyna = ("CASE WHEN b.doc_id IS NULL THEN 'документа немає в новому релізі' WHEN b.tekst <> 1 THEN "
+                "'тексту більше немає (вилучено, 404, не завантажено)' WHEN a.tekst_sha IS NULL OR b.tekst_sha IS NULL THEN "
+                "'невідомо (немає хешу тексту)' WHEN a.tekst_sha <> b.tekst_sha THEN 'текст змінився' "
+                "ELSE 'текст той самий — інший розбір' END")
+    znykli = ('FROM (SELECT doc_id, erdr FROM pary_do ANTI JOIN pary_pi USING (doc_id, erdr)) p JOIN dok_do a USING (doc_id) '
+              'LEFT JOIN dok_pi b USING (doc_id)')
+    r['chomu_znykly_pary'] = dict(q(f'SELECT {prychyna}, count(*) {znykli} GROUP BY 1 ORDER BY 2 DESC, 1'))
+    r['znykli_pary_pryklady'] = [[str(i), e, pr] for i, e, pr in q(f'SELECT p.doc_id, p.erdr, {prychyna} {znykli} ORDER BY 1, 2 LIMIT 20')]
+    r['zminy_poliv_dokumentiv'] = {k: n for k in POR_DOK if (n := q(
+        f'SELECT count(*) FROM dok_do a JOIN dok_pi b USING (doc_id) WHERE a.{k} IS DISTINCT FROM b.{k}')[0][0])}
+    return r
+
+
+def cmd_porivniaty(a):
+    duckdb = E.need('duckdb')
+    tmp = tempfile.mkdtemp(prefix='erdr_por_')
+    try:
+        teky = [dzherelo_relizu(d, a.repo, os.path.join(tmp, n)) for n, d in (('do', a.do), ('pislia', a.pislia))]
+        opysy = []
+        for t in teky:
+            with open(os.path.join(t, 'erdr.json'), encoding='utf-8') as f:
+                opysy.append(json.load(f))
+        r = porivniannia(duckdb.connect(), *teky)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    r = {'relizy': [{k: o.get(k) for k in ('zibrano', 'erdr_indeks', 'edrsr', 'zbirach_git', 'prychyny_zmin')} for o in opysy], **r}
+    for nazva, o in zip(('До', 'Після'), r['relizy']):
+        print(f"{nazva}: збірка {o['zibrano']}, erdr_indeks.py {o['erdr_indeks']}, edrsr.py {o['edrsr']}, коміт {(o['zbirach_git'] or '—')[:7]}")
+    for nazva, k, zd in (('Документів', 'dokumentiv', 'dokumenty_znykly_dodalysia'), ('Пар', 'par', 'pary_znykly_dodalysia'),
+                         ('Номерів', 'nomeriv', None), ('Описок', 'opysok', 'opysky_znykly_dodalysia')):
+        print(f'{nazva}: {r[k][0]} → {r[k][1]}' + (f' (зникло {r[zd][0]}, додалося {r[zd][1]})' if zd else ''))
+    print('Типи зв\'язку: ' + '; '.join(f'{t} {x} → {y}' for t, (x, y) in r['typy'].items()))
+    print(f"Тип змінено в {r['dokumentiv_zi_zminoiu_typu']} документах: "
+          + ('; '.join(f'{x} → {y} — {n}' for x, y, n in r['zminy_typu']) or 'немає'))
+    print('Чому зникли пари: ' + ('; '.join(f'{k} — {n}' for k, n in r['chomu_znykly_pary'].items()) or 'не зникали'))
+    for i, e, pr in r['znykli_pary_pryklady']:
+        print(f'  doc_id {i}, № {e}: {pr}')
+    print('Зміни полів документів: ' + ('; '.join(f'{k} — {n}' for k, n in r['zminy_poliv_dokumentiv'].items()) or 'немає'))
+    if a.json:
+        with open(a.json, 'w', encoding='utf-8') as f:
+            json.dump(r, f, ensure_ascii=False, indent=1)
+        log(f'Записано {a.json}')
+
+
 def main():
     E.utf8_streams()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -981,9 +1090,14 @@ def main():
     v = sp.add_parser('vidmitka', help='дорахування без змін: лише perevireno в erdr_meta.json')
     v.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
     v.add_argument('--lokalno', help='тека з erdr_meta.json (тести)')
+    o = sp.add_parser('porivniaty', help='1.12.0: що змінилося між двома релізами покажчика (лише читання)')
+    for n in ('do', 'pislia'):
+        o.add_argument(f'--{n}', required=True, help='тека, тег релізу e-РРРРММДД-ГГХХ або auto — чинний реліз')
+    o.add_argument('--json', help='також записати порівняння у файл JSON')
+    o.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
     a = ap.parse_args()
     {'zbir': cmd_zbir, 'dorakhunok': cmd_dorakhunok, 'perevir': cmd_perevir, 'publikuj': cmd_publikuj,
-     'vidmitka': cmd_vidmitka}[a.cmd](a)
+     'vidmitka': cmd_vidmitka, 'porivniaty': cmd_porivniaty}[a.cmd](a)
 
 
 if __name__ == '__main__':
