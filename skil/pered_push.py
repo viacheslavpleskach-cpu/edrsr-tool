@@ -7,7 +7,7 @@
 Запуск (з будь-якої теки):
   python3 -I skil/pered_push.py pochatok     # одразу після clone, до змін: запам'ятати, від якого main почато роботу
   python3 -I skil/pered_push.py              # перед push (після commit); те саме, що `perevirka`
-  python3 -I skil/pered_push.py --testy      # те саме + офлайн-тести tests/ (unittest)
+  python3 -I skil/pered_push.py --testy      # те саме + офлайн-тести tests/ (unittest; без загальних налаштувань git, 1.8)
   python3 -I skil/pered_push.py procesy      # лише перевірка процесів .github/workflows (крок 6), без git
 
 Що робить `perevirka` (сам нічого не відправляє — push лишається окремою дією з підтвердженням власника):
@@ -37,6 +37,8 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.8 (22.12.2026): `--testy` запускає тести без загальних і системних налаштувань git, як на сервері GitHub (імені автора там
+немає). Раніше тест, що покладався на `git config --global`, тут проходив, а після push падав (плагін 1.98.0, запуск 51145063038).
 1.7 (22.12.2026; реєстр пропозицій, № 262): крок 7 — константа версії скрипта проти заголовка. У protokoly_poshuk.py 2.3.1
 константа лишалася «2.3.0», тож межі перевірки й записи кешу називали не ту версію.
 1.6 (21.12.2026): коли версію піднято заново від main (крок 4), старий номер замінюється новим і в повідомленні
@@ -302,6 +304,18 @@ def pochatok():
     print(f"✓ Початок роботи запам'ятовано: main = {sha[:7]}, плагін {versiia_u('origin/main')}")
 
 
+def testy_bez_nalashtuvan():
+    """1.8: офлайн-тести tests/ із порожніми загальними й системними налаштуваннями git. useConfigOnly — git не вигадує автора
+    з імені користувача системи: коміт без user.name і user.email падає, як на сервері GitHub."""
+    with tempfile.TemporaryDirectory() as t:
+        cfg = pathlib.Path(t) / "gitconfig"
+        cfg.write_text("[user]\n\tuseConfigOnly = true\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not re.fullmatch(r"GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)|GIT_CONFIG_.*|EMAIL", k)}
+        env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1")
+        return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=KORIN,
+                              capture_output=True, text=True, env=env)
+
+
 def perevirka(testy=False):
     if git("status", "--porcelain"):
         raise Zupynka(1, "У робочій теці є незакомічені зміни — спершу commit.")
@@ -405,11 +419,10 @@ def perevirka(testy=False):
         raise Zupynka(1, "Коміти з іншим автором (виправити: git commit --amend --no-edit --reset-author після git config у клоні):\n"
                       + "\n".join(f"  {l}" for l in chuzhi_avtory))
     if testy and (KORIN / "tests").is_dir():
-        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=KORIN,
-                           capture_output=True, text=True)
+        r = testy_bez_nalashtuvan()
         if r.returncode != 0:
             raise Zupynka(1, "Офлайн-тести не пройшли:\n" + r.stderr[-3000:])
-        povidomlennia.append("офлайн-тести — OK")
+        povidomlennia.append("офлайн-тести — OK (без загальних налаштувань git, як на сервері GitHub)")
     (KORIN / OK_FAIL).write_text(git("rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
     komity = git("log", "--format=  %h %s", "origin/main..HEAD").rstrip()
     print("\n".join(f"• {p}" for p in povidomlennia))
