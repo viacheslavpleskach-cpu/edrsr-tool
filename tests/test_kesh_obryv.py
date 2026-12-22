@@ -117,6 +117,53 @@ class OpysIndeksu(T.IndeksTests):
         self.assertNotIn("Traceback", r.stderr, r.stderr[-1500:])
         return r
 
+    def test_fail_keshu_toho_samoho_rozmiru(self):
+        """4.8.3: файл індексу того самого розміру з іншим вмістом — попередження й нове завантаження, а не traceback чи інша видача."""
+        def meta():
+            r = self.ix_r("meta", "--case", SPR, "--out", "s.tsv", "--dzherelo", "indeks")
+            self.assertEqual(r.returncode, 0, r.stderr[-800:])
+            return Path(self.work, "s.tsv").read_bytes(), r.stderr
+        dobre = meta()[0]
+        self.assertGreater(len(dobre.splitlines()), 1)
+        faily = [Path(p) for p in glob.glob(self.renv["EDRSR_CACHE"] + "/indeks/*/*") if not p.endswith(".sha")]
+        self.assertTrue(faily)
+        self.assertEqual(meta(), (dobre, meta()[1]))
+        for nazva, zmina in (("нулі", lambda b: bytes(len(b))), ("один байт", lambda b: b[:len(b) // 2] + bytes([b[len(b) // 2] ^ 255]) + b[len(b) // 2 + 1:])):
+            for zapys in (True, False):                                      # з записаною сумою і без неї (кеш до 4.8.3)
+                with self.subTest(nazva, zapys=zapys):
+                    b = {f: f.read_bytes() for f in faily}
+                    for f in faily:
+                        f.write_bytes(zmina(b[f]))
+                        if not zapys:
+                            Path(f"{f}.sha").unlink(missing_ok=True)
+                    rez, zhurnal = meta()
+                    self.assertEqual(rez, dobre)
+                    self.assertIn("sha256 не збігається з описом", zhurnal)
+                    self.assertEqual({f: f.read_bytes() for f in faily}, b)
+                    self.assertNotIn("sha256 не збігається", meta()[1])
+
+    def test_kesh_tsilyi(self):
+        p = os.path.join(self.work, "f.bin")
+        Path(p).write_bytes(b"abc")
+        sha, polichylo = E.sha256_bytes(b"abc"), []
+        spravzhnia = E.sha256_failu
+        E.sha256_failu = lambda x: polichylo.append(x) or spravzhnia(x)
+        self.addCleanup(setattr, E, "sha256_failu", spravzhnia)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual([E.kesh_tsilyi(p, 3, sha) for _ in range(3)], [True] * 3)
+            self.assertEqual(len(polichylo), 1)                              # далі — за записом
+            for zly in (b"", b"x", sha.encode(), b"\xff"):                   # зіпсований запис — порахувати знову
+                Path(p + ".sha").write_bytes(zly)
+                self.assertTrue(E.kesh_tsilyi(p, 3, sha))
+            self.assertEqual(len(polichylo), 5)
+            os.utime(p, ns=(1, 1))
+            self.assertTrue(E.kesh_tsilyi(p, 3, sha))
+            self.assertFalse(E.kesh_tsilyi(p, 4, sha))
+            self.assertFalse(E.kesh_tsilyi(p, 3, E.sha256_bytes(b"abd")))     # інший випуск того самого розміру
+            Path(p).write_bytes(b"abd")
+            self.assertFalse(E.kesh_tsilyi(p, 3, sha))
+            self.assertFalse(E.kesh_tsilyi(p + "nemaie", 3, sha))
+
     def test_meta_indeksu(self):
         p = Path(self.tmp, "pub", "meta.json")
         b = p.read_bytes()

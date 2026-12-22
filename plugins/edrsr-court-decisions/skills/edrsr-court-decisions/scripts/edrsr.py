@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.2 (22.12.2026; самоперевірка на види вад аудиту практики): порожні, обрізані чи не
+Автор: В'ячеслав Плескач. Версія 4.8.3 (22.12.2026): файли індексу й покажчика ЄРДР у кеші
+звіряються за SHA-256, а не лише за розміром; змінений файл завантажується знову. Версія 4.8.2 (22.12.2026; самоперевірка на види вад аудиту практики): порожні, обрізані чи не
 того типу службові файли — рік у кеші (розміри файлів — .rozmiry.json), .perevireno.json, префікси судів, підсумок, маніфест
 текстів, опис індексу й покажчика ЄРДР — готуються знову або дають зупинку з причиною, а не traceback (раніше команда з таким
 роком падала, доки кеш не вилучали вручну); вибірки не змінилися. Версія 4.8.1 (22.12.2026): поточний рік — за Києвом, а не за годинником сервера (UTC); вибірки не змінилися.
@@ -181,7 +182,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.2'
+VERSION = '4.8.3'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1397,6 +1398,36 @@ def ix_label(ch, y):
             f"{ch['dzherela'].get(str(y), '?')}")
 
 
+def kesh_tsilyi(p, rozmir, sha):
+    """4.8.3: файл кешу p — саме той, що в описі випуску: розмір і SHA-256. Обчислена сума записується поруч (<файл>.sha: сума й
+    час зміни файла) і рахується знову, лише коли файл змінився. До 4.8.3 звірявся лише розмір: файл того самого розміру з іншим
+    вмістом (обрив, збій диска) давав traceback або міг лишитися непоміченим."""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    if st.st_size != rozmir:
+        return False
+    zapys = f'{sha} {st.st_mtime_ns}'
+    try:
+        with open(p + '.sha', encoding='ascii') as f:
+            if f.read() == zapys:
+                return True
+    except (OSError, ValueError):
+        pass
+    if sha256_failu(p) != sha:
+        uvaga(f'файл кешу {os.path.basename(p)} змінено чи пошкоджено (sha256 не збігається з описом) — завантажую знову')
+        return False
+    tmp = f'{p}.sha.{os.getpid()}.{threading.get_ident()}'
+    try:                                    # запис лише пришвидшує наступні запуски: кеш без права запису — не помилка
+        with open(tmp, 'w', encoding='ascii') as f:
+            f.write(zapys)
+        os.replace(tmp, p + '.sha')
+    except OSError:
+        pass
+    return True
+
+
 def ix_file(ch, name):
     """Локальний шлях файла частини (завантажує в кеш і звіряє sha256); None — файла в частині немає."""
     info = ch['files'].get(name)
@@ -1405,7 +1436,7 @@ def ix_file(ch, name):
     d = os.path.join(CACHE, 'indeks', ch['tag'])
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, name)
-    if os.path.exists(p) and os.path.getsize(p) == info['size']:
+    if kesh_tsilyi(p, info['size'], info['sha256']):
         return p
     tmp = f'{p}.{os.getpid()}.{threading.get_ident()}'
     kind, base = _IX['base']
@@ -3470,7 +3501,7 @@ def erdr_ix_teka():
     os.makedirs(d, exist_ok=True)
     for name, info in meta['files'].items():
         p = os.path.join(d, name)
-        if os.path.exists(p) and os.path.getsize(p) == info['bytes']:
+        if kesh_tsilyi(p, info['bytes'], info['sha256']):
             continue
         tmp = f'{p}.{os.getpid()}'
         if base[0] == 'dir':
