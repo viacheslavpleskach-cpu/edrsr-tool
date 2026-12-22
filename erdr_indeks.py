@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.9.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 37): група щотижневої звірки
+Автор: В'ячеслав Плескач. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
+звірка вмісту — за датою звірки документа (cherha_zvirky): пропущена чи невдала неділя надолужується найближчим
+дорахунком, друга звірка того самого тижня не виконується, документи, не звірені понад 13 тижнів, — у чергу (не більше
+ZVIRKA_MEZHA на запуск, найдавніші першими); текст не завантажився під час звірки — пари й дата документа лишаються
+попередні, а не зникають; у zvirka_vmistu — журнал груп (hrupy: документів, найдавніша дата звірки, без дати),
+naidavnisha, prostrocheno; номер вигляду ЄРДР з роком до 2012 і контекстом ЄРДР — завжди в описках (раніше після
+«проваджень № …» губився). Версія 1.9.0 (21.12.2026; аудит ЄДРСР, рецензія раунду 3, № 37): група щотижневої звірки
 вмісту — наскрізний номер тижня (без збою на 53-му тижні ISO), у zvirka_vmistu — hrupa, zaplanovano, vidkladeno,
 ne_pidtverdzheno, perevireno; в erdr.json — походження збирача. Версія 1.8.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в erdr.json — testy_zbiracha і zapusk_zbirky,
 як у edrsr_indeks.py 1.3.0. Версія 1.7.0 (20.12.2026; незалежний аудит ЄДРСР № 18, залишок): текст, порожній чи
@@ -80,11 +86,11 @@ ne_zavantazheno, nemaie_failu (з 1.1.0), vylucheno, z_nomerom, par, nomeriv), f
   python3 -I erdr_indeks.py perevir --dir ix_erdr --sha
   python3 -I erdr_indeks.py publikuj --dir ix_erdr --lokalno /tmp/vyd
 """
-import argparse, collections, csv, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, collections, csv, datetime, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.9.0'
+VERSION = '1.10.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -96,12 +102,14 @@ POVTOR_404_DEN = 6          # 1.1.0: документи з tekst = -2 (404) до
 # 1.3.0 (незалежний аудит ЄДРСР № 9, рішення власника 20.12.2026): відбиток метаданих документа — зміна номера справи,
 # дати ухвалення, адреси тексту чи статусу = текст наново і повна заміна пар документа (у всіх роках: перенесення між
 # роками перевіряється за doc_id глобально). Виправлення тексту за сталої адреси — щотижнева повторна звірка вмісту
-# (у день POVTOR_404_DEN) частинами: документи з doc_id % ZVIRKA_CHASTKA = (наскрізний номер тижня) % ZVIRKA_CHASTKA — повний
+# (за тиждень, що закінчується днем POVTOR_404_DEN; 1.10.0 — cherha_zvirky) частинами: документи з doc_id % ZVIRKA_CHASTKA = (наскрізний номер тижня) % ZVIRKA_CHASTKA — повний
 # цикл за ZVIRKA_CHASTKA тижнів (≈60 тис. текстів, ≈50 хв за тиждень). Для релізів без відбитків перший прохід лише
 # рахує відбитки з поточних метаданих без завантажень (ті, чий ключ справи чи дата вже відрізняються, — наново);
 # зв'язки, зібрані до vidbytky_vid, на зміну адреси тексту не перевірено.
 VIDBYTOK_POLIA = ('cause_num', 'adjudication_date', 'doc_url', 'status')
 ZVIRKA_CHASTKA = 13
+ZVIRKA_NE_CHASTISHE = 7     # 1.10.0 (№ 37): документ, звірений чи завантажений менш ніж стільки днів тому, не звіряється
+ZVIRKA_MEZHA = 130000       # 1.10.0: звірок за один запуск (≈2 групи; ≈1 год 20 хв за 27 док/с — у межах 350 хв процесу)
 
 
 def load_edrsr():
@@ -155,6 +163,10 @@ def pozytsiia(tekst, poz, m=None, rz=None):
     return 'shapka' if v < 0.15 else ('rezoliutyvna' if v > 0.85 else 'motyvuvalna')
 
 
+# 1.10.0 (№ 329): edrsr.KONTEKST_ERDR_RE не бачить «проваджень», «проваджені» і «кп» / «к/п»
+KONTEKST_OPYSKY_RE = re.compile(r'ЄРДР|Єдин\w*\s+реєстр\w*\s+досудов|досудов\w*\s+розслідуван|проваджен|\bк[/.]?п\b', re.I)
+
+
 def rozbir(tekst, data_akta=None):
     """Номери ЄРДР (перше входження і частина тексту) та описки одного тексту. 1.5.0 (№ 17): номер із роком, пізнішим
     за рік ухвалення акта, — до описок, а не до пар."""
@@ -169,7 +181,10 @@ def rozbir(tekst, data_akta=None):
     rik = E._rik(data_akta)
     pizni = [n for n in pershe if rik and int(n[1:5]) > rik]
     nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items() if n not in pizni}
-    opysky = list(dict.fromkeys([o for o in E.OPYSKA_RE.findall(tekst) if len(o) != 17 or o not in nomery] + pizni))
+    # 1.10.0 (№ 329): рік до запровадження ЄРДР — теж описка, хоч би як було написано перед номером («проваджень № …»)
+    ranni = [''.join(x.groups()) for x in E.ERDR_SHYROKYI_RE.finditer(tekst)
+             if int(x.group(2)) < E.ERDR_PERSHYI_RIK and KONTEKST_OPYSKY_RE.search(tekst[max(0, x.start() - 150):x.start()])]
+    opysky = list(dict.fromkeys([o for o in E.OPYSKA_RE.findall(tekst) if len(o) != 17 or o not in nomery] + pizni + ranni))
     return nomery, opysky
 
 
@@ -514,6 +529,7 @@ def cmd_zbir(a):
         ch = opys(out, a.sudy, {**(stary or {}).get('dzherela_metadanykh', {}), **dzh}, f'zbir {a.roky}', zbirky)
         ch['vidbytky_vid'] = (stary or {}).get('vidbytky_vid') or (None if stary else E.kyiv_now().strftime('%Y-%m-%d'))
         ch['zvirka_vmistu'] = dict((stary or {}).get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
+        ch['zvirka_vmistu'].update(hrupy_zvirky(con, out, E.kyiv_now().date()))
         ch['oznaky_vid'] = (stary or {}).get('oznaky_vid') or E.kyiv_now().strftime('%Y-%m-%d')   # 1.6.0 (№ 222)
         json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         log(f'Готово: {out} — роки {ch["roky"]}, файлів {len(ch["files"])}')
@@ -521,12 +537,71 @@ def cmd_zbir(a):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
+def data_abo_none(s):
+    try:
+        return datetime.date.fromisoformat(str(s or '')[:10])
+    except ValueError:
+        return None
+
+
+def tyzhden_do_zvirky(den, ostannia, prymusovo=False):
+    """1.10.0 (№ 37): номер тижня, чию групу звірити сьогодні, або None. Межа — остання неділя (POVTOR_404_DEN), що
+    вже настала: звірки після неї ще не було — звіряти зараз (пропущений чи невдалий недільний запуск надолужується
+    наступним дорахунком); уже була — ні (другий запуск у ту саму неділю). ostannia немає (перший раз) — лише в неділю."""
+    if prymusovo:
+        return tyzhden_zvirky(den)
+    nedilia = den - datetime.timedelta(days=(den.weekday() - POVTOR_404_DEN) % 7)
+    ost = data_abo_none(ostannia)
+    if (ost is None and nedilia != den) or (ost is not None and ost >= nedilia):
+        return None
+    return tyzhden_zvirky(nedilia)
+
+
+def cherha_zvirky(ids, vidomi, tyzhden, den, prymusovo=False, mezha=None):
+    """1.10.0 (№ 37): документи для звірки вмісту → (множина doc_id, скільки відкладено через межу). Група тижня — ті,
+    що не звірялися ZVIRKA_NE_CHASTISHE днів (prymusovo — усі); прострочені з будь-якої групи — не звірені понад
+    ZVIRKA_CHASTKA тижнів чи без дати. Найдавніші — першими."""
+    mezha = ZVIRKA_MEZHA if mezha is None else mezha
+    cherha = []
+    for i in ids:
+        v = vidomi.get(i)
+        if not v or v['tekst'] != 1:
+            continue
+        d = data_abo_none(v.get('pereviryv'))
+        vik = (den - d).days if d else 10 ** 6
+        svoia = int(i) % ZVIRKA_CHASTKA == tyzhden % ZVIRKA_CHASTKA
+        if (svoia and (prymusovo or vik >= ZVIRKA_NE_CHASTISHE)) or vik > ZVIRKA_CHASTKA * 7:
+            cherha.append((-vik, not svoia, int(i), i))
+    cherha.sort()
+    return {x[3] for x in cherha[:mezha]}, max(0, len(cherha) - mezha)
+
+
+def hrupy_zvirky(con, out, den):
+    """1.10.0 (№ 37): журнал груп звірки за даними документів, а не запусків: {'hrupy': {група: {dokumentiv,
+    naidavnisha, bez_daty}}, 'naidavnisha', 'prostrocheno'}."""
+    hrupy, prostr = {}, 0
+    for p in sorted(glob.glob(os.path.join(out, 'dok_*.parquet'))):
+        sel = stari_kolonky(con, p, ['doc_id', 'tekst', 'vmist_pereviryv'])
+        for h, n, naid, bez, pr in con.execute(
+                f"SELECT CAST(doc_id AS BIGINT) % {ZVIRKA_CHASTKA}, count(*), CAST(min(vmist_pereviryv) AS VARCHAR), "
+                f"count(*) FILTER (WHERE vmist_pereviryv IS NULL), count(*) FILTER (WHERE vmist_pereviryv IS NULL OR "
+                f"CAST(vmist_pereviryv AS DATE) < DATE '{den - datetime.timedelta(days=ZVIRKA_CHASTKA * 7)}') "
+                f"FROM (SELECT {sel} FROM read_parquet('{p}')) WHERE tekst = 1 GROUP BY 1").fetchall():
+            g = hrupy.setdefault(int(h), {'dokumentiv': 0, 'naidavnisha': None, 'bez_daty': 0})
+            g['dokumentiv'] += n
+            g['bez_daty'] += bez
+            g['naidavnisha'] = min(x for x in (g['naidavnisha'], naid) if x) if (naid or g['naidavnisha']) else None
+            prostr += pr
+    return {'hrupy': {str(h): hrupy[h] for h in sorted(hrupy)}, 'prostrocheno': prostr,
+            'naidavnisha': min((g['naidavnisha'] for g in hrupy.values() if g['naidavnisha']), default=None)}
+
+
+def potribni_zminy(rows, vidomi, povtor_404, do_zvirky=frozenset()):
     """Документи для дорахунку → (zminy, tilky_vidbytok {doc_id: відбиток}, prychyny Counter).
     vidomi: doc_id → {'status', 'tekst', 'rik', 'vidbytok', 'k', 'data', 'sha'} (з dok_РРРР).
     zminy: нові; зі зміненим відбитком метаданих (номер справи, дата, адреса тексту, статус — 1.3.0, № 9) чи статусом;
-    не завантажені минулого разу (tekst 0); з 404 (tekst -2) — лише коли povtor_404; частина щотижневої звірки вмісту
-    (zvirka_tyzhden — номер тижня). Для документів без відбитка (реліз до 1.3.0): ключ справи чи дата відрізняються —
+    не завантажені минулого разу (tekst 0); з 404 (tekst -2) — лише коли povtor_404; черга щотижневої звірки вмісту
+    (do_zvirky — множина doc_id з cherha_zvirky; 1.10.0). Для документів без відбитка (реліз до 1.3.0): ключ справи чи дата відрізняються —
     у zminy, інакше відбиток лише записується (tilky_vidbytok), без завантаження."""
     zminy, tilky, pr = [], {}, collections.Counter()
     for r in rows:
@@ -545,8 +620,7 @@ def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
             pr['повтор невдалого завантаження'] += 1
         elif v['tekst'] in (-2, -4) and povtor_404:     # 1.7.0: непридатний текст — повтор раз на тиждень, як 404
             pr['повтор 404' if v['tekst'] == -2 else 'повтор непридатного тексту'] += 1
-        elif (zvirka_tyzhden is not None and v['tekst'] == 1
-              and int(r['doc_id']) % ZVIRKA_CHASTKA == zvirka_tyzhden % ZVIRKA_CHASTKA):
+        elif r['doc_id'] in do_zvirky:
             pr['щотижнева звірка вмісту'] += 1
         else:
             if not v['vidbytok']:
@@ -558,7 +632,6 @@ def potribni_zminy(rows, vidomi, povtor_404, zvirka_tyzhden=None):
 
 def tyzhden_zvirky(day):
     # Понеділок 21.12.2026 відповідає старій групі 52 % 13.
-    import datetime
     if isinstance(day, datetime.datetime):
         day = day.date()
     return 52 + (day - datetime.date(2026, 12, 21)).days // 7
@@ -579,33 +652,48 @@ def cmd_dorakhunok(a):
         vidomi, dvichi = {}, set()
         for p in glob.glob(os.path.join(out, 'dok_*.parquet')):
             rik_f = int(re.search(r'dok_(\d{4})', p).group(1))
-            sel = stari_kolonky(con, p, ['doc_id', 'status', 'tekst', 'vidbytok', 'k', 'adjudication_date', 'tekst_sha'])
-            for doc_id, status, tekst, vb, k, data, sha in con.execute(f"SELECT {sel} FROM read_parquet('{p}')").fetchall():
+            sel = stari_kolonky(con, p, ['doc_id', 'status', 'tekst', 'vidbytok', 'k', 'adjudication_date', 'tekst_sha',
+                                         'vmist_pereviryv'])
+            for doc_id, status, tekst, vb, k, data, sha, pvr in con.execute(f"SELECT {sel} FROM read_parquet('{p}')").fetchall():
                 if str(doc_id) in vidomi:
                     dvichi.add(str(doc_id))
                 vidomi[str(doc_id)] = {'status': str(status) if status is not None else '', 'tekst': tekst, 'rik': rik_f,
                                        'vidbytok': vb, 'k': k, 'data': str(data or '')[:10], 'sha': sha,
+                                       'pereviryv': str(pvr or '')[:10],
                                        'roky': vidomi.get(str(doc_id), {}).get('roky', []) + [rik_f]}
         sjogodni = E.kyiv_now()
-        povtor_404 = a.povtoryty_404 or sjogodni.weekday() == POVTOR_404_DEN
-        tyzhden = tyzhden_zvirky(sjogodni) if (a.zvirka_vmistu or sjogodni.weekday() == POVTOR_404_DEN) else None
-        zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, tyzhden)
+        den = sjogodni.date() if isinstance(sjogodni, datetime.datetime) else sjogodni
+        # 1.10.0 (№ 37): звірка й повтор 404 — раз на тиждень, від неділі; пропущене — наступним дорахунком
+        tyzhden = tyzhden_do_zvirky(den, (stary.get('zvirka_vmistu') or {}).get('ostannia'), a.zvirka_vmistu)
+        povtor_404 = a.povtoryty_404 or (tyzhden is not None and not a.zvirka_vmistu) or (
+            a.zvirka_vmistu and den.weekday() == POVTOR_404_DEN)
+        do_zvirky, vidkladeno = (cherha_zvirky((r['doc_id'] for r in rows), vidomi, tyzhden, den, a.zvirka_vmistu)
+                                 if tyzhden is not None else (set(), 0))
+        zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, do_zvirky)
         log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v["tekst"] == -2)} — '
             + ('повторюються сьогодні' if povtor_404 else 'сьогодні не повторюються (щонеділі або --povtoryty-404)'))
         if tyzhden is not None:
             log(f'Звірка вмісту (тиждень {tyzhden}): частина {tyzhden % ZVIRKA_CHASTKA} з {ZVIRKA_CHASTKA} — '
-                f'{prychyny.get("щотижнева звірка вмісту", 0)} документів')
+                f'{prychyny.get("щотижнева звірка вмісту", 0)} документів (разом із не звіреними понад {ZVIRKA_CHASTKA} тижнів)'
+                + (f'; відкладено через межу {ZVIRKA_MEZHA}: {vidkladeno}' if vidkladeno else ''))
         # документ у кількох роках покажчика (до 1.3.0 перенесення між роками лишало старий рядок) — наново, в один рік
         z_id = {r['doc_id'] for r in zminy}
         for r in rows:
             if r['doc_id'] in dvichi and r['doc_id'] not in z_id:
                 zminy.append(r)
                 prychyny['документ у кількох роках покажчика'] += 1
-        scheduled = {r['doc_id'] for r in zminy if tyzhden is not None
-                     and int(r['doc_id']) % ZVIRKA_CHASTKA == tyzhden % ZVIRKA_CHASTKA
-                     and vidomi.get(r['doc_id'], {}).get('tekst') == 1}
         if a.limit:
             zminy = zminy[:a.limit]
+        res = Zbir(a.threads).obrobyty(zminy)
+        # 1.10.0: текст не завантажився під час самої звірки (метадані ті самі) — попередні пари, хеш і дата лишаються
+        attempted = do_zvirky & {r['doc_id'] for r in zminy}
+        successful = {i for i in attempted if res.get(i, (0,))[0] == 1}
+        lyshyty = {r['doc_id'] for r in zminy if r['doc_id'] in attempted and res.get(r['doc_id'], (0,))[0] == 0
+                   and r['doc_id'] not in dvichi and vidomi[r['doc_id']]['status'] == r['status']
+                   and vidomi[r['doc_id']]['vidbytok'] == vidbytok(r)}
+        if lyshyty:
+            log(f'Звірка вмісту: {len(lyshyty)} документів не завантажилися — лишаються попередні дані, повтор наступної звірки')
+            zminy = [r for r in zminy if r['doc_id'] not in lyshyty]
         # 1.3.0 (№ 9): рядки змінених документів прибираються з УСІХ років, де вони були (перенесення між роками)
         z_id = {r['doc_id'] for r in zminy}
         stari_roky = {}
@@ -618,7 +706,6 @@ def cmd_dorakhunok(a):
         log(f'Дорахунок: метаданих {len(rows)}, відомих {len(vidomi)}, нових чи змінених {len(zminy)} '
             f'(роки {nomeriv_rokiv}); причини: ' + ('; '.join(f'{k} — {v}' for k, v in prychyny.most_common()) or 'немає')
             + (f'; відбиток лише записано (реліз без відбитків, без завантаження): {len(tilky_vb)}' if tilky_vb else ''))
-        res = Zbir(a.threads).obrobyty(zminy)
         zmineno_vmist = sum(1 for r in zminy if (vidomi.get(r['doc_id']) or {}).get('sha')
                             and len(res.get(r['doc_id'], ())) > 3 and res[r['doc_id']][3] != vidomi[r['doc_id']]['sha'])
         zbirky = dict(stary.get('zbirky_rokiv', {}))
@@ -647,12 +734,11 @@ def cmd_dorakhunok(a):
         ch['vidbytky_vid'] = stary.get('vidbytky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if tilky_vb or zminy else None)
         ch['zvirka_vmistu'] = dict(stary.get('zvirka_vmistu') or {}, chastka=ZVIRKA_CHASTKA)
         if tyzhden is not None:
-            attempted = scheduled & z_id
-            successful = {i for i in attempted if res.get(i, (0,))[0] == 1}
             ch['zvirka_vmistu'].update(ostannia=E.kyiv_now().strftime('%Y-%m-%d'), tyzhden=sjogodni.isocalendar()[1],
-                                       hrupa=tyzhden % ZVIRKA_CHASTKA, zaplanovano=len(scheduled),
-                                       vidkladeno=len(scheduled-attempted), ne_pidtverdzheno=len(attempted-successful),
+                                       hrupa=tyzhden % ZVIRKA_CHASTKA, zaplanovano=len(do_zvirky) + vidkladeno,
+                                       vidkladeno=vidkladeno + len(do_zvirky - attempted), ne_pidtverdzheno=len(attempted-successful),
                                        perevireno=len(successful), zmineno_vmist=zmineno_vmist)
+        ch['zvirka_vmistu'].update(hrupy_zvirky(con, out, den))
         ch['prychyny_zmin'] = dict(prychyny)
         # 1.6.0 (№ 222): з якої дати нові й звірені документи отримують тип зв'язку й тип публікації
         ch['oznaky_vid'] = stary.get('oznaky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if zminy else None)
@@ -845,8 +931,8 @@ def main():
         p.add_argument('--repo', default='viacheslavpleskach-cpu/edrsr-indeks')
     for p in (z, dr):
         p.add_argument('--limit', type=int, help='лише перші N документів (перевірка)')
-    dr.add_argument('--zvirka-vmistu', action='store_true', help='1.3.0: провести щотижневу звірку вмісту сьогодні '
-                    '(типово — у день повтору 404)')
+    dr.add_argument('--zvirka-vmistu', action='store_true', help='1.3.0: провести щотижневу звірку вмісту групи сьогодні, '
+                    'навіть якщо її вже звірено (типово — раз на тиждень, від неділі)')
     dr.add_argument('--povtoryty-404', action='store_true', help='повторити й документи без файла на сервері (404), '
                     'не чекаючи неділі')
     p = sp.add_parser('perevir')
