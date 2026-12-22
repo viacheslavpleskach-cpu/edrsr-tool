@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
+Автор: В'ячеслав Плескач. Версія 1.10.1 (22.12.2026): контекст описок — спільний з edrsr.py 4.8.5. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
 звірка вмісту — за датою звірки документа (cherha_zvirky): пропущена чи невдала неділя надолужується найближчим
 дорахунком, друга звірка того самого тижня не виконується, документи, не звірені понад 13 тижнів, — у чергу (не більше
 ZVIRKA_MEZHA на запуск, найдавніші першими); текст не завантажився під час звірки — пари й дата документа лишаються
@@ -90,7 +90,7 @@ import argparse, collections, csv, datetime, glob, hashlib, importlib.util, json
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.10.0'
+VERSION = '1.10.1'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -163,9 +163,6 @@ def pozytsiia(tekst, poz, m=None, rz=None):
     return 'shapka' if v < 0.15 else ('rezoliutyvna' if v > 0.85 else 'motyvuvalna')
 
 
-# 1.10.0 (№ 329): edrsr.KONTEKST_ERDR_RE не бачить «проваджень», «проваджені» і «кп» / «к/п»
-KONTEKST_OPYSKY_RE = re.compile(r'ЄРДР|Єдин\w*\s+реєстр\w*\s+досудов|досудов\w*\s+розслідуван|проваджен|\bк[/.]?п\b', re.I)
-
 
 def rozbir(tekst, data_akta=None):
     """Номери ЄРДР (перше входження і частина тексту) та описки одного тексту. 1.5.0 (№ 17): номер із роком, пізнішим
@@ -183,7 +180,7 @@ def rozbir(tekst, data_akta=None):
     nomery = {n: pozytsiia(tekst, p, m, rz) for n, p in pershe.items() if n not in pizni}
     # 1.10.0 (№ 329): рік до запровадження ЄРДР — теж описка, хоч би як було написано перед номером («проваджень № …»)
     ranni = [''.join(x.groups()) for x in E.ERDR_SHYROKYI_RE.finditer(tekst)
-             if int(x.group(2)) < E.ERDR_PERSHYI_RIK and KONTEKST_OPYSKY_RE.search(tekst[max(0, x.start() - 150):x.start()])]
+             if int(x.group(2)) < E.ERDR_PERSHYI_RIK and E.KONTEKST_ERDR_RE.search(tekst[max(0, x.start() - 150):x.start()])]
     opysky = list(dict.fromkeys([o for o in E.OPYSKA_RE.findall(tekst) if len(o) != 17 or o not in nomery] + pizni + ranni))
     return nomery, opysky
 

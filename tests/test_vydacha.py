@@ -961,6 +961,20 @@ class Erdr(unittest.TestCase):
         self.assertEqual(self.an(f"УХВАЛА\nУХВАЛИВ:\nПровадження № {N1} закрити.\n")[0][N1][1], "rezoliutyvna")
         self.assertEqual(self.an(f"провадження № {N1} " + "слово " * 99 + f"провадження № {N2}")[0], {N1: ("provadzhennia_akta", "shapka", 1), N2: ("zghadka", "motyvuvalna", 1)})
 
+    def test_skorochennia_485(self):
+        """№ 329: «проваджень», «проваджені», «кп» — теж контекст ЄРДР і початок описки; «КП «…»» (підприємство) — ні. На 4.8.4 падає."""
+        for pered in ("матеріали кримінальних проваджень №", "у кримінальному проваджені №", "в рамках кп №", "у КП №  ", "у к/п ", "(к.п. № ", "(к.п.№", "кп№", "в рамках КП № № ", "у кп за № ", "дані ЄРДР № ", "реєстр досудових розслідувань № "):
+            self.assertEqual({k: v[0] for k, v in self.an(f"УХВАЛА\nРозглянуто {pered}{N1}.")[0].items()}, {N1: "provadzhennia_akta"}, pered)
+            if "№" in pered:
+                self.assertEqual(E.OPYSKA_RE.findall(f"Розглянуто {pered}{N1[:-1]} від"), [N1[:-1]], pered)
+        for pered in ("відомості, внесені до реєстру 01.02.2024, № ", "матеріали досудового розслідування № ", f"ухвали (к/п {N3}), (№ 5) та "):
+            self.assertNotEqual(self.an(f"УХВАЛА\nРозглянуто {pered}{N1}.")[0][N1][0], "kandydat", pered)
+        for pered in ("КП «Водоканал», код ", "КП «Водоканал» № ", "(а.к.п. 27), № ", "СКП № ", "справі № "):
+            self.assertEqual({k: v[0] for k, v in self.an(f"УХВАЛА\nРозглянуто {pered}{N1}.")[0].items()}, {N1: "kandydat"}, pered)
+            self.assertEqual(E.OPYSKA_RE.findall(f"Розглянуто {pered}{N1[:-1]} від"), [], pered)
+        t = f"УХВАЛА\nСкарга у кп № {N1}, раніше кримінальне провадження № {N2}."                    # номер акта — перший, а не другий
+        self.assertEqual({k: v[0] for k, v in self.an(t)[0].items()}, {N1: "provadzhennia_akta", N2: "zghadka"})
+
     def test_vidkynuti(self):
         for t, prych in ((f"ЄРДР № 12011100000000001", "рік 2011"), (f"ЄРДР № 12025100000000001", "рік 2025"), (f"рахунок № {N1}", "сторонній контекст"), (f"IBAN {N1}", "сторонній контекст"), (f"договору № {N1}", "сторонній контекст")):
             n, v, _ = self.an(t)
