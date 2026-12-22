@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.10.1 (22.12.2026): контекст описок — спільний з edrsr.py 4.8.5. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
+Автор: В'ячеслав Плескач. Версія 1.11.0 (23.12.2026; реєстр пропозицій № 329): dorakhunok --pereglianuty-nepidtverdzheni —
+дострокова звірка документів, у парах яких є зв'язок без контексту ЄРДР (zviazok = 'kandydat'), щоб після зміни правил
+розбору не чекати щотижневої звірки (до 13 тижнів); розклад і поля щотижневої звірки не змінюються. Версія 1.10.1 (22.12.2026): контекст описок — спільний з edrsr.py 4.8.5. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
 звірка вмісту — за датою звірки документа (cherha_zvirky): пропущена чи невдала неділя надолужується найближчим
 дорахунком, друга звірка того самого тижня не виконується, документи, не звірені понад 13 тижнів, — у чергу (не більше
 ZVIRKA_MEZHA на запуск, найдавніші першими); текст не завантажився під час звірки — пари й дата документа лишаються
@@ -69,7 +71,9 @@ nemaie_failu в erdr.json / erdr_meta.json (у першій збірці 2018–
   zbir       --out ТЕКА --roky 2018-2020 [--baza ТЕКА|auto|none] [--sudy …] [--limit N] [--threads 16]
              — повністю перебудувати ці роки; решта років — з --baza (auto — чинний реліз з GitHub)
   dorakhunok --out ТЕКА [--baza auto|ТЕКА] — нові й змінені документи всіх років (нове оприлюднення, вилучення з
-             доступу, повтор невдалих завантажень); роки, яких ще немає (новий рік), — повністю
+             доступу, повтор невдалих завантажень); роки, яких ще немає (новий рік), — повністю;
+             --pereglianuty-nepidtverdzheni — також документи зі зв'язком «не підтверджено» (1.11.0; разово, після
+             зміни правил розбору)
   perevir    --dir ТЕКА [--sha]
   publikuj   --dir ТЕКА --repo ВЛАСНИК/РЕПО [--zalyshyty 2] [--lokalno ТЕКА] [--lantsiuh 'РОКИ;РОКИ']
   vidmitka   --repo ВЛАСНИК/РЕПО [--lokalno ТЕКА] — дорахування без змін: лише поле perevireno в erdr_meta.json
@@ -90,7 +94,7 @@ import argparse, collections, csv, datetime, glob, hashlib, importlib.util, json
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.10.1'
+VERSION = '1.11.0'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -110,6 +114,9 @@ VIDBYTOK_POLIA = ('cause_num', 'adjudication_date', 'doc_url', 'status')
 ZVIRKA_CHASTKA = 13
 ZVIRKA_NE_CHASTISHE = 7     # 1.10.0 (№ 37): документ, звірений чи завантажений менш ніж стільки днів тому, не звіряється
 ZVIRKA_MEZHA = 130000       # 1.10.0: звірок за один запуск (≈2 групи; ≈1 год 20 хв за 27 док/с — у межах 350 хв процесу)
+
+
+PRYCHYNA_NEPIDTV = 'дострокова звірка зв\'язків «не підтверджено»'   # 1.11.0 (№ 329)
 
 
 def load_edrsr():
@@ -593,12 +600,26 @@ def hrupy_zvirky(con, out, den):
             'naidavnisha': min((g['naidavnisha'] for g in hrupy.values() if g['naidavnisha']), default=None)}
 
 
-def potribni_zminy(rows, vidomi, povtor_404, do_zvirky=frozenset()):
+def nepidtverdzheni(con, out):
+    """1.11.0 (№ 329): документи, у парах яких є зв'язок без контексту ЄРДР, → (множина doc_id, кількість таких зв'язків).
+    Пари без типу (NULL, релізи до 1.6.0) не рахуються: їх заповнює щотижнева звірка."""
+    ids, zviazkiv = set(), 0
+    for p in sorted(glob.glob(os.path.join(out, 'pary_*.parquet'))):
+        sel = stari_kolonky(con, p, ['doc_id', 'zviazok'])
+        for doc_id, n in con.execute(f"SELECT doc_id, count(*) FROM (SELECT {sel} FROM read_parquet('{p}')) "
+                                     f"WHERE zviazok = 'kandydat' GROUP BY doc_id").fetchall():
+            ids.add(str(doc_id))
+            zviazkiv += n
+    return ids, zviazkiv
+
+
+def potribni_zminy(rows, vidomi, povtor_404, do_zvirky=frozenset(), dostrokovo=frozenset()):
     """Документи для дорахунку → (zminy, tilky_vidbytok {doc_id: відбиток}, prychyny Counter).
     vidomi: doc_id → {'status', 'tekst', 'rik', 'vidbytok', 'k', 'data', 'sha'} (з dok_РРРР).
     zminy: нові; зі зміненим відбитком метаданих (номер справи, дата, адреса тексту, статус — 1.3.0, № 9) чи статусом;
     не завантажені минулого разу (tekst 0); з 404 (tekst -2) — лише коли povtor_404; черга щотижневої звірки вмісту
-    (do_zvirky — множина doc_id з cherha_zvirky; 1.10.0). Для документів без відбитка (реліз до 1.3.0): ключ справи чи дата відрізняються —
+    (do_zvirky — множина doc_id з cherha_zvirky; 1.10.0); дострокова звірка зв'язків «не підтверджено» (dostrokovo —
+    множина doc_id з nepidtverdzheni; 1.11.0; документ обох черг лічиться у щотижневій). Для документів без відбитка (реліз до 1.3.0): ключ справи чи дата відрізняються —
     у zminy, інакше відбиток лише записується (tilky_vidbytok), без завантаження."""
     zminy, tilky, pr = [], {}, collections.Counter()
     for r in rows:
@@ -619,6 +640,8 @@ def potribni_zminy(rows, vidomi, povtor_404, do_zvirky=frozenset()):
             pr['повтор 404' if v['tekst'] == -2 else 'повтор непридатного тексту'] += 1
         elif r['doc_id'] in do_zvirky:
             pr['щотижнева звірка вмісту'] += 1
+        elif r['doc_id'] in dostrokovo:
+            pr[PRYCHYNA_NEPIDTV] += 1
         else:
             if not v['vidbytok']:
                 tilky[r['doc_id']] = vb
@@ -666,13 +689,18 @@ def cmd_dorakhunok(a):
             a.zvirka_vmistu and den.weekday() == POVTOR_404_DEN)
         do_zvirky, vidkladeno = (cherha_zvirky((r['doc_id'] for r in rows), vidomi, tyzhden, den, a.zvirka_vmistu)
                                  if tyzhden is not None else (set(), 0))
-        zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, do_zvirky)
+        dostrokova = getattr(a, 'pereglianuty_nepidtverdzheni', False)          # 1.11.0 (№ 329)
+        dostrokovo, zviazkiv_do = nepidtverdzheni(con, out) if dostrokova else (set(), 0)
+        zminy, tilky_vb, prychyny = potribni_zminy(rows, vidomi, povtor_404, do_zvirky, dostrokovo)
         log(f'Документи без файла на сервері (404): {sum(1 for v in vidomi.values() if v["tekst"] == -2)} — '
             + ('повторюються сьогодні' if povtor_404 else 'сьогодні не повторюються (щонеділі або --povtoryty-404)'))
         if tyzhden is not None:
             log(f'Звірка вмісту (тиждень {tyzhden}): частина {tyzhden % ZVIRKA_CHASTKA} з {ZVIRKA_CHASTKA} — '
                 f'{prychyny.get("щотижнева звірка вмісту", 0)} документів (разом із не звіреними понад {ZVIRKA_CHASTKA} тижнів)'
                 + (f'; відкладено через межу {ZVIRKA_MEZHA}: {vidkladeno}' if vidkladeno else ''))
+        if dostrokova:
+            log(f'Дострокова звірка: зв\'язків «не підтверджено» — {zviazkiv_do} у {len(dostrokovo)} документах; '
+                f'до черги додано {prychyny.get(PRYCHYNA_NEPIDTV, 0)} (решта — у черзі з іншої причини чи поза метаданими)')
         # документ у кількох роках покажчика (до 1.3.0 перенесення між роками лишало старий рядок) — наново, в один рік
         z_id = {r['doc_id'] for r in zminy}
         for r in rows:
@@ -685,7 +713,9 @@ def cmd_dorakhunok(a):
         # 1.10.0: текст не завантажився під час самої звірки (метадані ті самі) — попередні пари, хеш і дата лишаються
         attempted = do_zvirky & {r['doc_id'] for r in zminy}
         successful = {i for i in attempted if res.get(i, (0,))[0] == 1}
-        lyshyty = {r['doc_id'] for r in zminy if r['doc_id'] in attempted and res.get(r['doc_id'], (0,))[0] == 0
+        # 1.11.0: так само й дострокова звірка; лічильники щотижневої (attempted, successful) її не враховують
+        zvireni = do_zvirky | dostrokovo
+        lyshyty = {r['doc_id'] for r in zminy if r['doc_id'] in zvireni and res.get(r['doc_id'], (0,))[0] == 0
                    and r['doc_id'] not in dvichi and vidomi[r['doc_id']]['status'] == r['status']
                    and vidomi[r['doc_id']]['vidbytok'] == vidbytok(r)}
         if lyshyty:
@@ -737,6 +767,10 @@ def cmd_dorakhunok(a):
                                        perevireno=len(successful), zmineno_vmist=zmineno_vmist)
         ch['zvirka_vmistu'].update(hrupy_zvirky(con, out, den))
         ch['prychyny_zmin'] = dict(prychyny)
+        if dostrokova:
+            ids_pislia, zviazkiv_pislia = nepidtverdzheni(con, out)
+            log(f'Дострокова звірка: після неї зв\'язків «не підтверджено» — {zviazkiv_pislia} у {len(ids_pislia)} документах '
+                f'(було {zviazkiv_do} у {len(dostrokovo)})')
         # 1.6.0 (№ 222): з якої дати нові й звірені документи отримують тип зв'язку й тип публікації
         ch['oznaky_vid'] = stary.get('oznaky_vid') or (E.kyiv_now().strftime('%Y-%m-%d') if zminy else None)
         ch['ne_v_metadanykh'] = {'kilkist': len(ne_v_metadanykh), 'doc_id': ne_v_metadanykh[:200]}
@@ -932,6 +966,8 @@ def main():
                     'навіть якщо її вже звірено (типово — раз на тиждень, від неділі)')
     dr.add_argument('--povtoryty-404', action='store_true', help='повторити й документи без файла на сервері (404), '
                     'не чекаючи неділі')
+    dr.add_argument('--pereglianuty-nepidtverdzheni', action='store_true', help='1.11.0: разово звірити й документи, у парах '
+                    'яких є зв\'язок «не підтверджено» (kandydat), не чекаючи щотижневої звірки; її розклад не змінюється')
     p = sp.add_parser('perevir')
     p.add_argument('--dir', required=True)
     p.add_argument('--sha', action='store_true')
