@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Покажчик номерів ЄРДР: номер кримінального провадження → усі судові рішення обраних судів, у текстах яких він є.
 
-Автор: В'ячеслав Плескач. Версія 1.12.0 (23.12.2026; реєстр пропозицій № 341): команда porivniaty — порівняння двох
+Автор: В'ячеслав Плескач. Версія 1.12.1 (23.12.2026; реєстр пропозицій № 347): документ, який знову не завантажився чи
+якого знову немає на сервері (404) за тих самих метаданих, — не зміна, і реліз лише через нього не публікується; після
+щотижневої звірки реліз публікується завжди, інакше її дата не збереглася б. Версія 1.12.0 (23.12.2026; реєстр пропозицій № 341): команда porivniaty — порівняння двох
 релізів покажчика (лише читання). Версія 1.11.0 (23.12.2026; реєстр пропозицій № 329): dorakhunok --pereglianuty-nepidtverdzheni —
 дострокова звірка документів, у парах яких є зв'язок без контексту ЄРДР (zviazok = 'kandydat'), щоб після зміни правил
 розбору не чекати щотижневої звірки (до 13 тижнів); розклад і поля щотижневої звірки не змінюються. Версія 1.10.1 (22.12.2026): контекст описок — спільний з edrsr.py 4.8.5. Версія 1.10.0 (22.12.2026; аудит ЄДРСР, № 9 і 37, реєстр пропозицій № 328, 329): щотижнева
@@ -98,7 +100,7 @@ import argparse, collections, csv, datetime, glob, hashlib, importlib.util, json
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.12.0'
+VERSION = '1.12.1'
 FORMAT = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUDY = '2606,4824,4910,9941'
@@ -725,6 +727,13 @@ def cmd_dorakhunok(a):
         if lyshyty:
             log(f'Звірка вмісту: {len(lyshyty)} документів не завантажилися — лишаються попередні дані, повтор наступної звірки')
             zminy = [r for r in zminy if r['doc_id'] not in lyshyty]
+        # 1.12.1 (№ 347): повтор із тим самим результатом (0 — не завантажився, -2 — 404) за тих самих метаданих — не зміна
+        bez_zmin = {r['doc_id'] for r in zminy if r['doc_id'] in vidomi and r['doc_id'] not in dvichi
+                    and vidomi[r['doc_id']]['tekst'] in (0, -2) and vidomi[r['doc_id']]['tekst'] == res.get(r['doc_id'], (None,))[0]
+                    and vidomi[r['doc_id']]['status'] == r['status'] and vidomi[r['doc_id']]['vidbytok'] == vidbytok(r)}
+        if bez_zmin:
+            log(f'Повтор без змін: {len(bez_zmin)} документів знову не завантажилися чи не мають файла на сервері — не рахуються')
+            zminy = [r for r in zminy if r['doc_id'] not in bez_zmin]
         # 1.3.0 (№ 9): рядки змінених документів прибираються з УСІХ років, де вони були (перенесення між роками)
         z_id = {r['doc_id'] for r in zminy}
         stari_roky = {}
@@ -780,7 +789,8 @@ def cmd_dorakhunok(a):
         ch['ne_v_metadanykh'] = {'kilkist': len(ne_v_metadanykh), 'doc_id': ne_v_metadanykh[:200]}
         json.dump(ch, open(os.path.join(out, 'erdr.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
         with open(os.path.join(out, '.zmin'), 'w') as f:
-            f.write(str(len(zminy)))
+            # 1.12.1 (№ 347): 0 — реліз не публікується; дата щотижневої звірки (ostannia) зберігається лише в релізі
+            f.write(str(ch['zmin'] or int(tyzhden is not None)))
         log(f'Готово: {out} — змін {len(zminy)}')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
