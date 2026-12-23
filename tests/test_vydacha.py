@@ -422,6 +422,55 @@ class Vybirka(T.Base):
         self.assertEqual(self.meta("--case", "757/1/24", roky="2025"), [900, e])
         self.assertEqual(self.meta("--case", "757/1/24", roky=None), [900, a, e])                # рік — з номера справи
 
+    def test_zapyt_nomer(self):
+        """4.9.0 (повний аудит 23.12.2026, № 2): різні записи того самого номера — однаковий результат."""
+        etalon = self.meta("--case", "757/1/24-к")
+        self.assertEqual(etalon, [900, 120000001, 125000001])
+        for z in ("№ 757/1/24-к", "№757/1/24-к", "справа № 757/1/24-к", "у справі № 757/1/24", "«757/1/24-к»", "757/1/24-к;", "757/1/24;757/1/24-к"):
+            self.assertEqual(self.meta("--case", z), etalon, z)
+            self.assertEqual([x for x in self.m.UVAGA if "не знайдено" in x], [], z)
+        dvi = sorted(self.meta("--case", "757/1/24,990SCGC/4/24"))
+        for z in ("757/1/24;990SCGC/4/24", "№ 757/1/24; № 990SCGC/4/24"):
+            self.assertEqual(sorted(self.meta("--case", z)), dvi, z)
+
+    def test_zapyt_nul_ne_movchaznyi(self):
+        """№ 3: номери без документів названо поіменно; № 6: рік чотирма цифрами, номер провадження — підказка."""
+        self.assertTrue(self.meta("--case", "757/1/24, 757/999/24"))
+        self.assertTrue(any("757/999/24" in x and "757/1/24" not in x for x in self.m.UVAGA), self.m.UVAGA)
+        for z, slovo in (("757/1/2024-к", "«757/1/24-к»"), ("1-кс/757/1/24", "номер провадження")):
+            self.assertEqual(self.meta("--case", z), [], z)
+            self.assertTrue(any(slovo in x for x in self.m.UVAGA), (z, self.m.UVAGA))
+        for a in (("--case", "абв"), ("--case", ""), ("--court", "2606", "--judge", ""), ("--court", "2606", "--judge", "С.В.")):
+            self.assertIsInstance(self.pusk("meta", "--years", "2024-2025", *a)[2], str, a)
+
+    def test_zapyt_daty(self):
+        self.assertEqual(self.meta("--from", "2024-05-03", "--to", "2024-05-02"), self.meta("--from", "2024-05-02", "--to", "2024-05-03"))
+        self.meta("--from", "2024-05-03", "--to", "2024-05-02")
+        self.assertTrue(any("пізніша" in x for x in self.m.UVAGA))
+
+    def test_zapyt_funktsii(self):
+        for n in ("990SCGC/16/25", "1-кп-2223/24", "10/б-711", "2-1234/2010", "757/%/24"):
+            self.assertEqual(E.nomery_zapytu("справа № " + n), ([n], []), n)
+            self.assertEqual(E.pidkazka_nomera(n), "", n)
+
+    def test_zapyt_verkhovnyi_sud(self):
+        """№ 4: код 9901 — лише 2017–2018 роки; попередження називає коди чинних судів."""
+        con = E.need("duckdb").connect()
+        con.execute("CREATE TABLE courts (court_code VARCHAR, name VARCHAR)")
+        con.executemany("INSERT INTO courts VALUES (?, ?)", [("9901", "Верховний Суд"), ("9999", "Верховний Суд України"), ("9991", "Вищий адміністративний суд України"),
+                                                             ("9921", "Касаційний адміністративний суд Верховного Суду"), ("9951", "Велика Палата Верховного Суду")])
+        m = modul()
+        self.assertEqual(m.resolve_court_names(con, "Верховний Суд"), ["9901"])
+        self.assertTrue(any("9921,9951" in x and "9991" not in x for x in m.UVAGA), m.UVAGA)
+        m = modul()
+        self.assertEqual(m.resolve_court_names(con, "Велика Палата"), ["9951"])
+        self.assertEqual(m.UVAGA, [])
+
+    def test_zapyt_vyraz(self):
+        with self.assertRaises(SystemExit) as x:
+            E.cmd_grep(types.SimpleNamespace(pattern="(а", case_sensitive=False))
+        self.assertIn("Неправильний регулярний вираз", str(x.exception))
+
     def test_rekvizyty(self):
         """Рядок вибірки: назви з довідників, найновіша версія документа, адреса давнього документа — пошук за номером."""
         rows, m, _ = self.pusk("meta", "--years", "2024-2025", "--case", "757/1/24")
@@ -500,7 +549,7 @@ class Vybirka(T.Base):
                 m.main()
             return [x.split("\t") for x in o.getvalue().splitlines()[1:]]
         for _ in range(2):                                                                  # вдруге — з файла префіксів
-            self.assertEqual(courts("--name", "Печерський"), [["2606", "Печерський районний суд міста Києва", "Перша", "м. Київ", "757", "100.0"]])
+            self.assertEqual(courts("--name", "Печерський"), [["2606", "Печерський районний суд міста Києва", "Перша", "м. Київ", "757", "100.0", "2024"]])
         self.assertEqual([x[0] for x in courts("--name", "Комсомольський міський")], ["0310"])
         self.assertEqual([x[0] for x in courts("--code", "310, 4824")], ["0310", "4824"])
         self.assertEqual([x[0] for x in courts("--prefix", "757")], ["2606", "4824"])

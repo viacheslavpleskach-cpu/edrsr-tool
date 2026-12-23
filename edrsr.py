@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.9 (23.12.2026; реєстр пропозицій № 344, 346): за --judge нічого не знайдено, а в суді є схожі
+Автор: В'ячеслав Плескач. Версія 4.9.0 (24.12.2026; повний аудит 23.12.2026, № 2–4, 6, 25): запит, записаний інакше, не дає мовчазного
+нуля. --case приймає «№ …», «справа № …» і «;» (раніше — 0 документів, код 0, без попередження); номери, за якими за кількома
+справами нічого не знайдено, названо поіменно, для року чотирма цифрами й номера провадження — підказка; --court-name «Верховний
+Суд» — попередження, що під кодом 9901 лише 2017–2018 роки, з кодами чинних судів; переставлені --from і --to повертаються на місце;
+порожнє --judge — зупинка; неправильний регулярний вираз у grep — пояснення. courts (--name, --code, --prefix) бере суди за всі роки
+й префікси справ з індексу (таблиця sudy_prefiksy.parquet збирача 1.5.0), а не з річного архіву; колонка «рік»; без таблиці — як
+раніше, за річним архівом. Версія 4.8.9 (23.12.2026; реєстр пропозицій № 344, 346): за --judge нічого не знайдено, а в суді є схожі
 прізвища, — попередження з ними; підготовка запису ПІБ (pidhotuvaty_pib) — спільна зі sdi-tools. Версія 4.8.8 (23.12.2026; повний прогін штучних вад): --judge знаходить нестандартні записи ПІБ реєстру —
 друге прізвище чи ініціали в дужках, латинські літери-двійники, лапка замість апострофа, подвоєні ініціали, дефіс із пробілами
 (раніше такі документи до вибірки не потрапляли без попередження: 288 записів, ≈434 тис. документів за 2006–2026 рр.); erdr — число
@@ -195,7 +201,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.9'
+VERSION = '4.9.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1089,12 +1095,77 @@ def years_from_case(cases):
 # ---------------------------------------------------------------- courts
 def cmd_courts(a):
     duckdb = need('duckdb')
+    con = duckdb.connect()
+    src = courts_z_indeksu(a, con)
+    if src is None:                                # таблиці в індексі немає (збирач до 1.5.0), --local чи без індексу — річний архів
+        src = courts_z_arkhivu(a, con, duckdb)
+    w, notes = [], []
+    if a.name:
+        found, notes = find_courts(con, a.name)
+        w.append('c.court_code IN (' + (','.join(sq(c) for c, _ in found) or "''") + ')')
+    if a.code:
+        w.append('c.court_code IN (' + ','.join(sq(x.strip().zfill(4)) for x in a.code.split(',')) + ')')
+    pref = 'SELECT * FROM pref'                    # без --prefix — найновіший рік, за який у суду є справи з префіксом
+    if a.prefix:                                   # 4.9.0: у будь-якому році — «826» і «640» обидва ведуть до ОАСК
+        pre = re.sub(r'^[^0-9]+', '', a.prefix).split('/')[0].strip()
+        pref = f"SELECT * FROM pref WHERE pre = {sq(pre)} AND share >= 60"
+        w.append('p.pre IS NOT NULL')
+    rows = con.execute(f"""SELECT c.court_code, c.name, i.name, r.name, coalesce(p.pre,''), coalesce(p.share::VARCHAR,''), coalesce(p.rik,'')
+                           FROM courts c LEFT JOIN inst i ON i.instance_code=c.instance_code
+                           LEFT JOIN regions r ON r.region_code=c.region_code
+                           LEFT JOIN (SELECT * FROM ({pref}) QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY rik DESC)=1) p
+                                  ON p.court_code=c.court_code
+                           {'WHERE ' + ' AND '.join(w) if w else ''} ORDER BY c.court_code""").fetchall()
+    print('court_code\tназва\tінстанція\tрегіон\tпрефікс_справ\tчастка_%\tрік')
+    for r in rows:
+        print('\t'.join(str(x) for x in r))
+    for t in notes:
+        log('Суд: ' + t)
+    log(f'Знайдено {len(rows)} ({src}). Префікс — найчастіший перший сегмент номера справи за вказаний рік;'
+        ' для апеляційних і касаційних судів він не визначає суд (номер справи зберігається з першої інстанції).')
+
+
+COURTS_IX = 'sudy_prefiksy.parquet'
+
+
+def courts_z_indeksu(a, con):
+    """4.9.0: таблиці courts, inst, regions, pref — з індексу (sudy_prefiksy.parquet збирача 1.5.0+, ≈0,1 МБ на частину), без річного архіву.
+    Без --year — суди за довідниками всіх років, зокрема ліквідовані; назва — за найновішим роком. → опис джерела або None."""
+    if a.local or (ix := indeks()) is None:
+        return None
+    roky = [a.year] if a.year else [ch['roky'][-1] for ch in ix['meta']['chastyny'].values()]
+    ye = {ch['chastyna']: ch for ch in map(ix_chastyna_roku, roky) if ch and COURTS_IX in ch['files']}   # застаріла частина, --svizhe — None
+    if not ye or (not a.year and 'potochna' not in ye):
+        if strogyi():
+            sys.exit('--dzherelo indeks: таблиці судів в індексі ще немає (збирач edrsr_indeks.py до 1.5.0) — зупинено')
+        return None
+    try:
+        fs = [f for ch in ye.values() for f in ix_files(ch, [COURTS_IX])]
+        d = ix_dicts(ye.get('potochna') or next(iter(ye.values())))
+        load_dicts(con, d)
+        T = f'(SELECT * FROM read_parquet({ix_lst(fs)})' + (f" WHERE archive_year = '{a.year}')" if a.year else ')')
+        con.execute(f'CREATE OR REPLACE TABLE courts AS SELECT court_code, name, instance_code, region_code FROM {T} WHERE name IS NOT NULL '
+                    'QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY archive_year DESC)=1')
+        con.execute(f'CREATE OR REPLACE TABLE pref AS SELECT court_code, pre, round(100.0*n/tot,1) AS share, archive_year AS rik FROM {T} WHERE pre IS NOT NULL')
+    except Exception as e:
+        if strogyi():
+            sys.exit(f'--dzherelo indeks: таблиця судів індексу непридатна ({str(e)[:120]}) — зупинено')
+        log(f'Примітка: таблиця судів індексу непридатна ({str(e)[:120]}) — префікси за річним архівом')
+        return None
+    roky = sorted(y for ch in ye.values() for y in ch['roky'] if not a.year or y == a.year)
+    if not a.year and 'arkhiv' not in ye:
+        log(f'Примітка: таблиці судів за роки до {roky[0]} в індексі ще немає — ліквідований суд шукати з --year того року, коли він діяв.')
+    return f'індекс edrsr-indeks, довідники судів за {roky[0]}–{roky[-1]} роки' if len(roky) > 1 else f'індекс edrsr-indeks, довідник судів за {roky[0]} рік'
+
+
+def courts_z_arkhivu(a, con, duckdb):
+    """Довідник і префікси за річним архівом: перший запуск за рік завантажує й перебирає весь архів."""
     year = a.year or this_year()
     d, src = year_dir(year, a.local)
-    con = duckdb.connect()
     load_dicts(con, d)
     idx = os.path.join(CACHE, f'prefiksy_{year}.tsv')
-    chytaty_idx = f"CREATE OR REPLACE TABLE pref AS SELECT court_code, pre, share FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)"
+    chytaty_idx = (f"CREATE OR REPLACE TABLE pref AS SELECT court_code, pre, CAST(share AS DOUBLE) AS share, '{year}' AS rik "
+                   f"FROM read_csv('{idx}', delim='\t', header=true, all_varchar=true)")
     try:                                           # порожній чи обрізаний файл префіксів — обчислити знову (4.8.2)
         svizhyi = os.path.getmtime(idx) >= os.path.getmtime(os.path.join(d, '.stamp'))
         if svizhyi:
@@ -1111,26 +1182,7 @@ def cmd_courts(a):
                     QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC)=1) TO '{idx_tmp}' (DELIMITER '\t', HEADER)""")
         os.replace(idx_tmp, idx)
         con.execute(chytaty_idx)
-    w, notes = [], []
-    if a.name:
-        found, notes = find_courts(con, a.name)
-        w.append('c.court_code IN (' + (','.join(sq(c) for c, _ in found) or "''") + ')')
-    if a.code:
-        w.append('c.court_code IN (' + ','.join(sq(x.strip().zfill(4)) for x in a.code.split(',')) + ')')
-    if a.prefix:
-        w.append(f"p.pre = {sq(a.prefix.split('/')[0])} AND CAST(p.share AS DOUBLE) >= 60")
-    rows = con.execute(f"""SELECT c.court_code, c.name, i.name, r.name, coalesce(p.pre,''), coalesce(p.share,'')
-                           FROM courts c LEFT JOIN inst i ON i.instance_code=c.instance_code
-                           LEFT JOIN regions r ON r.region_code=c.region_code LEFT JOIN pref p ON p.court_code=c.court_code
-                           {'WHERE ' + ' AND '.join(w) if w else ''} ORDER BY c.court_code""").fetchall()
-    print('court_code\tназва\tінстанція\tрегіон\tпрефікс_справ\tчастка_%')
-    for r in rows:
-        print('\t'.join(str(x) for x in r))
-    for t in notes:
-        log('Суд: ' + t)
-    log(f'Знайдено {len(rows)} (довідник архіву {year}: {src}). Префікс — найчастіший перший сегмент номера справи;'
-        ' для апеляційних і касаційних судів він не визначає суд (номер справи зберігається з першої інстанції).'
-        ' Ліквідованих судів у довіднику поточного року може не бути — задайте --year того року, коли суд діяв.')
+    return f'довідник архіву {year}: {src}; ліквідованих судів у ньому може не бути — задайте --year того року, коли суд діяв'
 
 
 # Перейменування судів за Законом України від 26.02.2025 № 4273-IX (додаток до Закону «Про судоустрій і статус суддів»
@@ -1294,7 +1346,15 @@ def resolve_court_names(con, names, soft=False):
                 log('Суд: ' + t)
         codes.append(rows[0][0])
         log(f'Суд: {rows[0][1]} → {rows[0][0]}')
+        if rows[0][0] == KOD_VS:                   # 4.9.0 (повний аудит 23.12.2026, № 4)
+            chynni = con.execute("SELECT court_code, name FROM courts WHERE court_code LIKE '99_1' AND court_code <> ? AND name LIKE '%Верховного Суду' "
+                                 'ORDER BY court_code', [KOD_VS]).fetchall()
+            uvaga(f'«{rows[0][1]}» — код {KOD_VS}: під ним у реєстрі лише документи 2017–2018 років. Рішення касаційних судів і Великої Палати — під '
+                  'власними кодами: ' + '; '.join(f'{c} — {n}' for c, n in chynni) + f' (усі разом: --court {",".join(c for c, _ in chynni)})')
     return codes
+
+
+KOD_VS = '9901'
 
 
 # ---------------------------------------------------------------- meta
@@ -1651,6 +1711,72 @@ def nomery_z_tekstu(tekst):
     return list(dict.fromkeys(x for x in nomery if re.search(r'\d', x))), bez_kolonky
 
 
+# 4.9.0: запит користувача (--case). Ті самі функції, рядок у рядок, — у kliuch_spravy.py (sdi-tools); рівність перевіряє tests/test_zapyt.py там
+PREFIKS_NOMERA = re.compile(r'^[\s"\'«“„(]*(?:у\s+)?(?:номери?\s+)?(?:судов\w+\s+)?(?:справ\w*(?=[\s№:]))?[\s№:]*', re.I)
+
+
+def nomery_zapytu(zapyt):
+    """Аргумент --case → (номери без повторів, попередження). Роздільники — кома, «;», розрив рядка; «№», «справа №» і лапки —
+    не частина номера; два номери через пробіл — два номери. Шаблони з % лишаються. Невідомий формат не відкидається:
+    «990SCGC/16/25», «1-кп-2223/24», «10/б-711» — законні номери. Частина без цифр — не номер: про неї попередження."""
+    nomery, uvahy = [], []
+    for x in re.split(r'[,;\n\r\t]+', zapyt or ''):
+        v = PREFIKS_NOMERA.sub('', x).strip(' \t"\'«»“”„()')
+        if not v:
+            if x.strip():
+                uvahy.append(f'«{x.strip()}» — не номер справи: пропущено')
+        elif not re.search(r'\d', v):
+            uvahy.append(f'«{v}» — не номер справи (немає цифр): пропущено')
+        elif len(re.findall(r'(?<![\d/])\d+/\d+/\d{2}(?!\d)', v)) > 1:            # «757/1/24-к 757/2/24» — два номери
+            nomery += [t for t in re.split(r'[\s№]+', v) if re.search(r'\d', t)]
+        else:
+            nomery.append(v)
+    return list(dict.fromkeys(nomery)), uvahy
+
+
+def pidkazka_nomera(nomer):
+    """Чому за номером могло нічого не знайтися: рік чотирма цифрами чи номер провадження; '' — підказки немає."""
+    n = re.sub(r'\s+', '', nomer or '').lower()
+    m = re.fullmatch(r'(\d+/\d+)/20(\d\d)(-[^/\d-]{1,4})?', n)
+    if m:
+        return f'рік у номері справи пишуть двома цифрами: «{m[1]}/{m[2]}{m[3] or ""}»'
+    if re.fullmatch(r'(?:\d{1,2}(?:-?[а-яіїєґa-z]{1,4})?|[а-яіїєґa-z])/\d+/\d+/(?:20)?\d\d(?:-[^/\d-]{1,4})?', n):
+        return 'схоже на номер провадження, а не справи (номер справи — без «1-кс/», «2/», «22-ц/» на початку; він може бути зовсім іншим)'
+    return ''
+
+
+def nomery_z_case(zapyt):
+    """--case → номери справ; частини без номера — попередження, жодного номера — зупинка (раніше фільтр не застосовувався або давав 0)."""
+    if zapyt is None:
+        return []
+    nomery, uvahy = nomery_zapytu(zapyt)
+    if not nomery:
+        sys.exit(f'--case «{zapyt}»: немає номера справи (потрібно, напр., 000/12345/24-к).')
+    for u in uvahy:
+        uvaga(u)
+    return nomery
+
+
+def uvahy_pro_nomery(cs, znaideni, lyshe_pidkazky=False):
+    """4.9.0 (повний аудит 23.12.2026, № 3): номери запиту без жодного документа — поіменно, з підказкою, чому. lyshe_pidkazky — для nove:
+    там «нових документів немає» — звичайний результат, тож названо лише номери, записані сумнівно."""
+    ye = {case_key(z or '') for z in znaideni}
+    bez = [(n, pidkazka_nomera(n)) for n in cs if '%' not in n and '_' not in n and not any(k in ye for k in case_keys(n))]
+    for n, p in bez:
+        if p:
+            uvaga(f'за номером «{n}» документів не знайдено: {p}')
+    prosti = [n for n, p in bez if not p]
+    if prosti and not lyshe_pidkazky:
+        uvaga('документів за цими умовами не знайдено за номером: ' + ', '.join(prosti[:20]) + (f' … (усього {len(prosti)})' if len(prosti) > 20 else ''))
+
+
+def poriadok_dat(vid, do):
+    if vid and do and vid > do:
+        uvaga(f'дата «з» ({vid}) пізніша за дату «до» ({do}): шукаю за період {do} – {vid}')
+        return do, vid
+    return vid, do
+
+
 def spravy_z_failu(path):
     """4.1: номери справ з файла (4.8.7: розбір — nomery_z_tekstu, спільний із protokoly_poshuk.py). Таблиця без колонки з номерами
     справ — береться перша колонка, якщо в ній номери, інакше зупинка (до 4.8.4 — «0 документів»)."""
@@ -1680,7 +1806,9 @@ def nevidomi_kody(con, a, cols, rows, sudy):
 
 def cmd_meta(a):
     duckdb = need('duckdb')
-    cs = [c.strip() for c in (a.case or '').split(',') if c.strip()]
+    cs = nomery_z_case(a.case)
+    if a.judge is not None and not re.search(r'[^\W\d_]{2}', a.judge):       # 4.9.0: порожнє --judge давало весь суд без попередження
+        sys.exit(f'--judge «{a.judge}»: немає прізвища (потрібно «Прізвище І.Б.» або повне ПІБ).')
     if getattr(a, 'case_file', None):
         z_failu = spravy_z_failu(a.case_file)
         if not z_failu:
@@ -1698,6 +1826,7 @@ def cmd_meta(a):
         log(f'Роки надходження за номером справи: {years[0]}–{years[-1]} (інший проміжок — --years)')
     a.date_from = iso_date(a.date_from, '--from') if a.date_from else None
     a.date_to = iso_date(a.date_to, '--to') if a.date_to else None
+    a.date_from, a.date_to = poriadok_dat(a.date_from, a.date_to)
     like = [c for c in cs if '%' in c or '_' in c]
     exact = list(dict.fromkeys(k for c in cs if c not in like for k in case_keys(c)))
     con = duckdb.connect()
@@ -1799,9 +1928,11 @@ def cmd_meta(a):
     vyl = [r for r in rows if r[si] == '0']
     if not a.include_removed:
         rows = [r for r in rows if r[si] != '0']
-    if cs and not like:
+    if cs:
         ci = cols.index('cause_num')
-        inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+        if not like:
+            inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+        uvahy_pro_nomery(cs, {r[ci] for r in rows + vyl})
     nevidomi_kody(con, a, cols, rows, court_codes)
     write_tsv(a.out, cols, rows)
     log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
@@ -2060,7 +2191,7 @@ def cmd_nove(a):
     do = sjogodni.isoformat()
     if vid > do:
         sys.exit(f'--vid {vid} пізніше за сьогодні ({do})')
-    cs = [c.strip() for c in (a.case or '').split(',') if c.strip()]
+    cs = nomery_z_case(a.case)
     like = [c for c in cs if '%' in c or '_' in c]
     exact = list(dict.fromkeys(k for c in cs if c not in like for k in case_keys(c)))
     con = duckdb.connect()
@@ -2204,9 +2335,11 @@ def cmd_nove(a):
     vyl = [r for r in rows if r[si] == '0']
     if not a.include_removed:
         rows = [r for r in rows if r[si] != '0']
-    if cs and not like:
+    if cs:
         ci = cols.index('cause_num')
-        inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+        if not like:
+            inshe_napysannia([{'cause_num': r[ci]} for r in rows], cs)
+        uvahy_pro_nomery(cs, {r[ci] for r in rows + vyl}, lyshe_pidkazky=True)
     nevidomi_kody(con, a, cols, rows, court_codes)
     write_tsv(a.out, cols, rows)
     log(f'Оприлюднено з {vid}: {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
@@ -2753,7 +2886,10 @@ def uvaga_publikatsii(pub, dirpath):
 
 # ---------------------------------------------------------------- grep
 def cmd_grep(a):
-    rx = re.compile(a.pattern, 0 if a.case_sensitive else re.I)
+    try:
+        rx = re.compile(a.pattern, 0 if a.case_sensitive else re.I)
+    except re.error as e:                         # 4.9.0 (№ 25)
+        sys.exit(f'Неправильний регулярний вираз «{a.pattern}»: {e}. Дужки, «+», «?», «*» і «.» як звичайні знаки — зі зворотною скісною: «\\(».')
     rows = read_tsv(a.inp)
     out, keep = [], []
     no_text = 0
@@ -3674,6 +3810,7 @@ def cmd_erdr_ix(a):
         uvaga(f'номер ЄРДР має 17 цифр; {", ".join(nevirni)} — шукаю лише серед описок')
     z_spravy = set()
     if a.case:
+        a.case = ','.join(nomery_z_case(a.case))
         kl = sorted({k for c in a.case.split(',') if c.strip() for k in case_keys(c.strip())})
         # 4.5.0 (№ 10): ключ версії 2 — з cause_num (у покажчику до 4.5.0 k — версії 1), а також збережений k обох версій
         kl1 = sorted({k for c in a.case.split(',') if c.strip() for k in case_keys(c.strip(), kliuch=case_key_v1)})

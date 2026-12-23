@@ -3,7 +3,7 @@
 Автор: В'ячеслав Плескач. Запуск: python3 -m unittest discover -s tests -v (потрібні duckdb, openpyxl).
 Архіви-фікстури генеруються в тимчасовій теці; кеш — окремий (EDRSR_CACHE), справжній ~/.cache/edrsr не зачіпається.
 """
-import csv, glob, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import argparse, contextlib, csv, glob, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, 'edrsr.py')
@@ -362,6 +362,17 @@ class LockTests(unittest.TestCase):
             E.CACHE = old
 
 
+def modul_courts(indeks, kesh, arkhivy):
+    """edrsr.py з заданим індексом, у якого річні архіви беруться з теки arkhivy замість мережі."""
+    spec = importlib.util.spec_from_file_location('edrsr_courts_t', SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.INDEKS, m.CACHE = indeks, kesh
+    year_dir = m.year_dir
+    m.year_dir = lambda y, local=None: year_dir(y, local or arkhivy)
+    return m
+
+
 class IndeksTests(unittest.TestCase):
     """4.0: індекс з фікстур (edrsr_indeks.py build → perevir → publikuj --lokalno) і читання без річних архівів."""
     @classmethod
@@ -414,6 +425,81 @@ class IndeksTests(unittest.TestCase):
         with open(os.path.join(self.work, 'c.tsv.dzherela.txt'), encoding='utf-8') as f:
             self.assertIn('індекс edrsr-indeks', f.read())
         self.assertFalse(glob.glob(os.path.join(self.tmp, 'cache_read', 'x*')), 'річні архіви не мали завантажуватись')
+
+    def courts(self, *args, env=None, strohyi=True):
+        r = subprocess.run([sys.executable, '-I', SCRIPT, 'courts', *args, *(['--dzherelo', 'indeks'] if strohyi else [])], cwd=self.work, env=env or self.renv,
+                           capture_output=True, encoding='utf-8', errors='replace', timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [x.split('\t') for x in r.stdout.splitlines()[1:]], r.stderr
+
+    def test_courts_z_indeksu(self):
+        """4.9.0: courts бере суди й префікси з індексу (edrsr_indeks.py 1.5.0) — той самий результат, що й за річним архівом, без нього."""
+        x_do = glob.glob(os.path.join(self.tmp, 'cache_read', 'x*'))
+        Y = E.this_year()
+        lokalno = dict(os.environ, EDRSR_CACHE=os.path.join(self.tmp, 'cache_courts'))
+        for a in (('--code', '2606'), ('--name', 'Печерський'), ('--prefix', '757')):
+            for y in ('2024', str(Y)):
+                z_ix, e = self.courts(*a, '--year', y)
+                self.assertIn('індекс edrsr-indeks', e)
+                self.assertEqual(z_ix, self.courts(*a, '--year', y, '--local', self.local, env=lokalno, strohyi=False)[0], (a, y))
+                self.assertTrue(z_ix, (a, y))
+        vsi, e = self.courts('--prefix', '757')
+        self.assertIn('2606', [x[0] for x in vsi])
+        self.assertEqual(self.courts('--prefix', '757/1/24-к')[0], vsi)
+        self.assertEqual(self.courts('--prefix', '№ 757')[0], vsi)
+        self.assertIn(f'2024–{Y}', e)
+        self.assertEqual(self.courts('--prefix', '111')[0], [])
+        self.assertEqual(glob.glob(os.path.join(self.tmp, 'cache_read', 'x*')), x_do, 'річні архіви не мали завантажуватись')
+
+    def test_courts_bez_tablytsi(self):
+        """Індекс, зібраний до 1.5.0 (таблиці немає), чи зіпсований файл: courts рахує за річним архівом, а не дає 0 судів."""
+        pub = os.path.join(self.tmp, 'pub_staryi')
+        shutil.copytree(self.renv['EDRSR_INDEKS'], pub)
+        with open(os.path.join(pub, 'meta.json'), encoding='utf-8') as f:
+            m = json.load(f)
+        for ch in m['chastyny'].values():
+            self.assertIn('sudy_prefiksy.parquet', ch['files'])
+            del ch['files']['sudy_prefiksy.parquet']
+        with open(os.path.join(pub, 'meta.json'), 'w', encoding='utf-8') as f:
+            json.dump(m, f)
+        env = dict(os.environ, EDRSR_CACHE=os.path.join(self.tmp, 'cache_bez'), EDRSR_INDEKS=pub)
+        m = modul_courts(pub, env['EDRSR_CACHE'], self.local)
+        a = argparse.Namespace(year=2024, local=None, name=None, code='2606', prefix=None)
+        with contextlib.redirect_stdout(io.StringIO()) as o, contextlib.redirect_stderr(io.StringIO()) as e:
+            m.cmd_courts(a)
+        self.assertEqual([x.split('\t') for x in o.getvalue().splitlines()[1:]], self.courts('--code', '2606', '--year', '2024')[0])
+        self.assertIn('довідник архіву 2024', e.getvalue())
+        m.SOURCE = 'indeks'
+        with self.assertRaises(SystemExit) as z, contextlib.redirect_stdout(io.StringIO()):
+            m.cmd_courts(a)
+        self.assertIn('таблиці судів в індексі ще немає', str(z.exception))
+        # --svizhe: поточний рік — з річного архіву, як в інших командах
+        m = modul_courts(self.renv['EDRSR_INDEKS'], env['EDRSR_CACHE'], self.local)
+        m.SVIZHE = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(m.courts_z_indeksu(argparse.Namespace(year=E.this_year(), local=None), None))
+
+    def test_perevir_tablytsi_sudiv(self):
+        """perevir ловить таблицю судів, що не відповідає файлам sud_*; немає таблиці — не помилка."""
+        import duckdb
+        ix = os.path.join(ROOT, 'edrsr_indeks.py')
+        d = os.path.join(self.tmp, 'arkhiv_zipsovanyi')
+        shutil.copytree(os.path.join(self.tmp, 'arkhiv'), d)
+        f = os.path.join(d, 'sudy_prefiksy.parquet')
+        perevir = lambda: subprocess.run([sys.executable, '-I', ix, 'perevir', '--dir', d], env=self.env, capture_output=True, encoding='utf-8', timeout=300)
+        self.assertEqual(perevir().returncode, 0)
+        con = duckdb.connect()
+        con.execute(f"CREATE TABLE t AS SELECT * REPLACE (CASE WHEN court_code = '2606' THEN '111' ELSE pre END AS pre) FROM read_parquet('{f}')")
+        con.execute(f"COPY t TO '{f}' (FORMAT parquet)")
+        r = perevir()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('префікс чи кількість не збігається', r.stderr)
+        with open(os.path.join(d, 'chastyna.json'), encoding='utf-8') as fo:
+            ch = json.load(fo)
+        del ch['files']['sudy_prefiksy.parquet']
+        with open(os.path.join(d, 'chastyna.json'), 'w', encoding='utf-8') as fo:
+            json.dump(ch, fo)
+        self.assertEqual(perevir().returncode, 0)
 
     def test_meta_nbsp_and_court(self):
         self.run_ix('meta', '--years', '2024', '--case', '280/8549/24', '--out', 'n.tsv')

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.4.1 (22.12.2026): «сьогодні» — за Києвом, а не за годинником сервера (UTC). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.5.0 (24.12.2026): sudy_prefiksy.parquet — суди за довідниками всіх років частини і
+найчастіший префікс номера справи за кожен рік: edrsr.py courts бере їх з індексу, а не з річного архіву (≈38 с, 828 МБ пам'яті);
+збій цієї таблиці збірки не зупиняє — попередження в описі частини, courts рахує по-старому. 1.4.1 (22.12.2026): «сьогодні» — за Києвом, а не за годинником сервера (UTC). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
 dni_dzherela, дні оприлюднення прямо з річних рядків (до розбиття); не збігаються з розбиттям novi — збірку зупинено. 1.3.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в описі частини — testy_zbiracha
 (результат процесу «Тести edrsr.py» для коміту збирача; передає процес збірки змінною EDRSR_TESTY_ZBIRACHA) і
 zapusk_zbirky (адреса запуску GitHub Actions). 1.2.0 (20.12.2026; аудит ЄДРСР № 16, залишок): perevir звіряє три
@@ -23,6 +25,7 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
   doc_NNNN.parquet    — покажчик doc_id → ключ справи, рік (doc_id // 500 000); рядок — у шарді справи;
   novi_РРРР-ММ-ДД.parquet — документи, оприлюднені (date_publ) того дня, за останні --novi-dniv днів;
   zvedennia_suddi.parquet — помісячно по судді й суду: документів за формами, вилучених, затримка надсилання;
+  sudy_prefiksy.parquet — рік, код і назва суду за довідником року, інстанція, регіон, найчастіший префікс номера справи (n з tot);
   *.csv               — довідники найновішого року частини;
   chastyna.json       — опис частини (роки, джерела, кількість, межі doc_id, файли з sha256).
 Колонки — як у річному архіві (рядки), плюс k (ключ справи) і archive_year.
@@ -44,7 +47,7 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.4.1'
+VERSION = '1.5.0'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +83,24 @@ def roky_chastyny(ch, roky=None):
 
 
 SHARD_SQL = f"((('0x' || md5(k)[1:8])::UBIGINT) % {SHARDIV})::INT"
+
+
+SUDY = 'sudy_prefiksy.parquet'
+
+
+def sql_prefiksy(dzherelo):
+    """Найчастіший перший сегмент номера справи («757/…») за судом: court_code, pre, n (з цим префіксом), tot (усіх із префіксом)."""
+    return f"""SELECT court_code, pre, n, sum(n) OVER (PARTITION BY court_code) AS tot
+                FROM (SELECT court_code, split_part(cause_num,'/',1) AS pre, count(*) AS n FROM {dzherelo}
+                      WHERE regexp_matches(cause_num,'^\\d{{3}}/') GROUP BY 1,2)
+                QUALIFY row_number() OVER (PARTITION BY court_code ORDER BY n DESC, pre)=1"""
+
+
+def sudy_roku(con, d, y, shliakh):
+    """1.5.0: суди року за його довідником з префіксом номерів справ; суд без такого номера чи без запису в довіднику — теж рядок."""
+    con.execute(f"""COPY (SELECT '{y}' AS archive_year, court_code, trim(s.name) AS name, s.instance_code, s.region_code, m.pre, m.n, m.tot::BIGINT AS tot
+                         FROM {E.rd(d, 'courts.csv')} s FULL JOIN ({sql_prefiksy('r')}) m USING (court_code))
+                    TO '{shliakh}' (FORMAT parquet, COMPRESSION zstd)""")
 
 
 # ---------------------------------------------------------------- build
@@ -137,6 +158,10 @@ def cmd_build(a):
                                max(datediff('day', TRY_CAST(substr(adjudication_date,1,10) AS DATE), TRY_CAST(substr(receipt_date,1,10) AS DATE)))
                                  FILTER (WHERE status <> '0') AS zatrymka_max
                         FROM r GROUP BY ALL) TO '{tmp}/zv_{y}.parquet' (FORMAT parquet, COMPRESSION zstd)""")
+        try:                                    # 1.5.0: допоміжна таблиця не має зупиняти збірку індексу
+            sudy_roku(con, d, y, f'{tmp}/sudy_{y}.parquet')
+        except Exception as e:
+            E.uvaga(f'{SUDY}: рік {y} не зібрано ({str(e)[:120]})')
         log(f'[{y}] {n} документів розкладено за {time.time() - t:.0f} с')
     # злиття: кожен файл частини — з усіх років, по одному (пам'ять обмежена розміром файла)
     def zlyty(vyd, imia, order, keys):
@@ -166,6 +191,10 @@ def cmd_build(a):
         porozhni += [f'doc_{p:04d}.parquet' for p in range(int(dk[0]), int(dk[-1]) + 1) if str(p) not in dk]
     zv = ','.join(E.sq(f'{tmp}/zv_{y}.parquet') for y in roky)
     con.execute(f"COPY (SELECT * FROM read_parquet([{zv}], union_by_name=true)) TO '{out}/zvedennia_suddi.parquet' (FORMAT parquet, COMPRESSION zstd)")
+    sudy = [f'{tmp}/sudy_{y}.parquet' for y in roky]
+    if all(os.path.exists(f) for f in sudy):     # лише за всі роки: неповна таблиця виглядала б як «такого суду не було»
+        con.execute(f"COPY (SELECT * FROM read_parquet([{','.join(E.sq(f) for f in sudy)}]) ORDER BY archive_year, court_code) "
+                    f"TO '{out}/{SUDY}' (FORMAT parquet, COMPRESSION zstd)")
     d_new, _ = E.year_dir(roky[-1], a.local)
     for f in E.DICTS:
         if os.path.exists(os.path.join(d_new, f)):
@@ -270,6 +299,29 @@ def zvirka_predstavlen(con, d, ch):
     return pom
 
 
+def zvirka_sudiv(con, d, ch):
+    """1.5.0: таблиця судів — та сама, що дають файли sud_* частини: роки, суди, префікс і кількості. Таблиці немає — не помилка."""
+    if SUDY not in ch['files']:
+        log(f'{SUDY} у частині немає — edrsr.py courts рахуватиме префікси за річним архівом')
+        return []
+    T = f"read_parquet('{d}/{SUDY}')"
+    pom = []
+    roky = {r[0] for r in con.execute(f'SELECT DISTINCT archive_year FROM {T}').fetchall()}
+    if roky != set(ch['kilkist']):
+        pom.append(f'{SUDY}: роки {sorted(roky)} замість {sorted(ch["kilkist"])}')
+    dup = con.execute(f'SELECT count(*) - count(DISTINCT (archive_year, court_code)) FROM {T}').fetchone()[0]
+    if dup:
+        pom.append(f'{SUDY}: {dup} повторів суду в межах року')
+    for y in sorted(roky & set(ch['kilkist'])):
+        dzh = f"(SELECT court_code, cause_num FROM read_parquet('{d}/sud_*.parquet') WHERE archive_year = '{y}')"
+        rizn = con.execute(f"""SELECT count(*) FROM (SELECT court_code, pre, n, tot FROM {T} WHERE archive_year = '{y}' AND pre IS NOT NULL) a
+                               FULL JOIN ({sql_prefiksy(dzh)}) b USING (court_code)
+                               WHERE a.pre IS DISTINCT FROM b.pre OR a.n IS DISTINCT FROM b.n OR a.tot IS DISTINCT FROM b.tot""").fetchone()[0]
+        if rizn:
+            pom.append(f'{SUDY}: рік {y} — у {rizn} судів префікс чи кількість не збігається з файлами sud_*')
+    return pom
+
+
 def cmd_perevir(a):
     duckdb = E.need('duckdb')
     d = os.path.abspath(a.dir)
@@ -303,6 +355,7 @@ def cmd_perevir(a):
     if bad:
         pomylky.append(f'sprava: {bad} записів у чужому шарді')
     pomylky += zvirka_predstavlen(con, d, ch)
+    pomylky += zvirka_sudiv(con, d, ch)
     if pomylky:
         log('ПОМИЛКИ:\n  ' + '\n  '.join(pomylky))
         sys.exit(1)
