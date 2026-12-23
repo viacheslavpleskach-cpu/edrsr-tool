@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.8.8 (23.12.2026; повний прогін штучних вад): --judge знаходить нестандартні записи ПІБ реєстру —
+Автор: В'ячеслав Плескач. Версія 4.8.9 (23.12.2026; реєстр пропозицій № 344, 346): за --judge нічого не знайдено, а в суді є схожі
+прізвища, — попередження з ними; підготовка запису ПІБ (pidhotuvaty_pib) — спільна зі sdi-tools. Версія 4.8.8 (23.12.2026; повний прогін штучних вад): --judge знаходить нестандартні записи ПІБ реєстру —
 друге прізвище чи ініціали в дужках, латинські літери-двійники, лапка замість апострофа, подвоєні ініціали, дефіс із пробілами
 (раніше такі документи до вибірки не потрапляли без попередження: 288 записів, ≈434 тис. документів за 2006–2026 рр.); erdr — число
 після «договір №» не номер ЄРДР. Версія 4.8.7 (22.12.2026; реєстр пропозицій № 334): --case-file — розбір файла спільний із
@@ -194,7 +195,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.8.8'
+VERSION = '4.8.9'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -806,8 +807,12 @@ _LAT_PIB = str.maketrans('ABCEHIKMOPTXYaceikmoptxy', 'АВСЕНІКМОРТХУ
 _TSYFRA_INITSIAL = {'0': 'О', '3': 'З', '1': 'І'}                              # «Савін 0.І.»
 
 
-def _pib_bez_duzhok(s):
-    """«Прізвище (Інше) І. П.» → (запис без дужок, інші прізвища); «(С.А.)» і службові примітки відкидаються (4.8.8)."""
+def pidhotuvaty_pib(s):
+    """Запис ПІБ → ([слова й ініціали], [інші прізвища малими]). 4.8.8: нестандартні записи реєстру — «Пироженко (С.А.) С. А.»,
+    «Скользнєва(Швидка) Н. Г.» (друге прізвище — окремо), «Ватажок - Сташинська», «Собко В.М. В. М.», «Л.I.» з латинською I,
+    «0.І.», лапка замість апострофа, примітки «(звільнений)», «*». 4.8.9: та сама функція, рядок у рядок, — в edrsr.py (edrsr-tool)
+    і kliuch_spravy.py (sdi-tools); рівність перевіряє tests/test_pib.py у sdi-tools. Змінювати в обох."""
+    s = _LAPKA_V_PRIZV.sub("'", (s or '').translate(APOS).translate(_LAT_PIB))
     inshi = []
 
     def duzhky(m):
@@ -816,21 +821,22 @@ def _pib_bez_duzhok(s):
         return ' '
     bez = re.sub(r'\(([^()]*)\)', duzhky, s)
     if '(' in s and not inshi and len(re.findall(rf'{_L}+', bez)) == 1 and not _PRYMITKA_PIB.search(s):
-        return re.sub(r'[()]', ' ', s), []          # «Вовк (С. В.)»: ініціали є лише в дужках
-    return bez, inshi
+        bez = re.sub(r'[()]', ' ', s)               # «Вовк (С. В.)»: ініціали є лише в дужках
+    bez = _DEFIS_PIB.sub('-', re.sub(r'-?\s*не обирати', ' ', bez))
+    slova = [_TSYFRA_INITSIAL.get(t) or re.sub(r"[^\w'-]|_", '', t) for t in re.split(r'[\s.,]+', bez)]
+    slova = [t for t in slova if re.search(_L, t)]
+    inits = [i for i, t in enumerate(slova) if len(t) == 1]
+    if len(inits) == 4 and [slova[i].lower() for i in inits[:2]] == [slova[i].lower() for i in inits[2:]]:
+        slova = [t for i, t in enumerate(slova) if i not in inits[2:]]      # «В.М. В. М.»
+    return slova, inshi
 
 
 def jparse(s):
     """ПІБ у будь-якому записі → (множина ключів «прізвище+ініціали», множина повних ПІБ).
     4.4.0 (аудит № 7): ініціали великими без крапок після прізвища («Вовк СА») — ініціали, а не слово-прізвище.
-    4.8.8: записи реєстру з дужками («Пироженко (С.А.) С. А.», «Скользнєва(Швидка) Н. Г.» — обидва прізвища), дефісом із
-    пробілами, подвоєними ініціалами («Собко В.М. В. М.»), латинськими літерами-двійниками («Л.I.»), цифрою замість ініціалу
-    («0.І.»), лапкою замість апострофа, зайвою літерою після повного ПІБ. До 4.8.8 документи з такими записами до вибірки за
-    «Прізвище І. П.» не потрапляли без попередження (подвоєні ініціали — лише «неповний збіг»)."""
-    s, inshi = _pib_bez_duzhok(_LAPKA_V_PRIZV.sub("'", (s or '').translate(APOS).translate(_LAT_PIB)))
-    s = _DEFIS_PIB.sub('-', re.sub(r'-?\s*не обирати', ' ', s))
-    syri = [_TSYFRA_INITSIAL.get(t) or re.sub(r"[^\w'-]|_", '', t) for t in re.split(r'[\s.,]+', s)]
-    syri = [t for t in syri if re.search(_L, t)]
+    4.8.8: нестандартні записи реєстру (pidhotuvaty_pib) і зайва літера після повного ПІБ. До 4.8.8 документи з такими записами
+    до вибірки за «Прізвище І. П.» не потрапляли без попередження (подвоєні ініціали — лише «неповний збіг»)."""
+    syri, inshi = pidhotuvaty_pib(s)
     toks = []
     for i, t in enumerate(syri):
         if i > 0 and 2 <= len(t) <= 3 and t.isalpha() and t.isupper() and len(syri) <= 3:
@@ -839,8 +845,6 @@ def jparse(s):
             toks.append(t.lower())
     words = [t for t in toks if len(t) > 1]
     inits = ''.join(t for t in toks if len(t) == 1)
-    if len(inits) == 4 and inits[:2] == inits[2:]:
-        inits = inits[:2]                           # «В.М. В. М.»
     keys, full = set(), set()
     if len(words) == 3 and not inits:           # «Прізвище Ім'я По батькові» або «Ім'я По батькові Прізвище»
         a, b, c = words
@@ -904,6 +908,33 @@ def riven_zapytu(zapyt, value):
         if r and (best is None or RIVNI_PIB[r] > RIVNI_PIB[best]):
             best = r
     return best
+
+
+def skhozhi_pib(zapyt, zapysy, maks=8):
+    """4.8.9 (реєстр пропозицій, № 346): записи з тим самим чи схожим прізвищем, що запиту не відповідають, — підказка за нуля."""
+    import difflib
+
+    def prizv(x):
+        p = {k for k, _ in jparse(x)[0] if len(k) > 2}
+        return {k for k in p if not re.search(r'(?:ович|евич|йович|івна|ївна)$', k)} or p      # «По батькові» — не прізвище
+    q, res = prizv(zapyt), []
+    for v in zapysy:
+        skh = max((difflib.SequenceMatcher(None, a, b).ratio() for a in q for b in prizv(v)), default=0)
+        if skh >= 0.8 and not judge_riven(zapyt, v):
+            res.append((-skh, v))
+    return [v for _, v in sorted(res)[:maks]]
+
+
+def bez_zbihu_pib(zapyt, zapysy):
+    """4.8.9: текст про кожне ПІБ запиту (через «;»), за яким немає жодного запису, а схожі прізвища є. До 4.8.9 — «0 документів» чи
+    вибірка без одного з суддів, без пояснення."""
+    res = []
+    for q in (x.strip() for x in (zapyt or '').split(';') if x.strip()):
+        if not any(judge_riven(q, v) for v in zapysy):
+            skh = skhozhi_pib(q, zapysy)
+            if skh:
+                res.append(f'за --judge «{q}» не знайдено жодного запису ПІБ, але за рештою умов є схожі прізвища: ' + ', '.join(f'«{v}»' for v in skh))
+    return res
 
 
 def hrupuvaty_pib(zapysy):
@@ -1711,6 +1742,7 @@ def cmd_meta(a):
             ix_zbii(ch, e)
             ix_roky = {y: c for y, c in ix_roky.items() if c is not ch}
     prefetch([y for y in years if y not in ix_roky], a.local)
+    vsi_pib = set()                              # 4.8.9: записи ПІБ за рештою умов — підказка, якщо за --judge збігу немає
     for y in years:
         ch = ix_roky.get(y)
         if ch:
@@ -1747,6 +1779,7 @@ def cmd_meta(a):
         if a.judge:
             base = ' AND '.join(w) or 'true'
             vals = [r[0] for r in con.execute(f'SELECT DISTINCT judge FROM {P} WHERE {base}').fetchall()]
+            vsi_pib.update(v for v in vals if v)
             hit = [v for v in vals if riven_zapytu(a.judge, v)]
             if not hit:
                 w.append('false')
@@ -1779,6 +1812,8 @@ def cmd_meta(a):
             uvaga(f'ще {len(vyl)} документів за цими умовами вилучено з доступу (status 0) — у результат не включено; '
                   f'перелік — з --include-removed')
     namesakes = []
+    for t_ in bez_zbihu_pib(a.judge, vsi_pib):
+        uvaga(t_ + '. Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»')
     if a.judge:
         cnt = {}
         for r in rows:
@@ -2149,6 +2184,8 @@ def cmd_nove(a):
     if a.judge:
         vals = [r[0] for r in con.execute(f"SELECT DISTINCT judge FROM ({src_sql}) WHERE {' AND '.join(w)}").fetchall()]
         hit = [v for v in vals if riven_zapytu(a.judge, v)]
+        for t_ in bez_zbihu_pib(a.judge, [v for v in vals if v]):      # 4.8.9: лише в журнал — за кілька днів документів судді може й не бути
+            log('Примітка: ' + t_)
         nepovni = [v for v in hit if riven_zapytu(a.judge, v) == 'nepovnyi']
         judge_hits = [{'zapys': v, 'zbig': NAZVY_RIVNIV.get(riven_zapytu(a.judge, v), '')} for v in hit]
         if nepovni:                               # 4.4.0 (аудит № 7): контроль тезок і в nove
@@ -3085,6 +3122,7 @@ def cmd_zatrymka(a):
     if not svoi:
         sys.exit(f'Суддю «{suddia}» у вибірці суду не знайдено ({len(rows)} документів)'
                  + (f'; лише неповні збіги ПІБ: {"; ".join(nepovni[:6])} — вкажіть ініціали чи повне ПІБ' if nepovni else '')
+                 + ''.join(f'; {t_}' for t_ in bez_zbihu_pib(suddia, [v for v in zapysy if v]))
                  + '. Перевірте ПІБ, суд і період.')
     log('Записи ПІБ судді, що збіглися (перевірте, чи це одна особа):')
     for v in sorted(svoi, key=lambda v: -len(zapysy[v])):

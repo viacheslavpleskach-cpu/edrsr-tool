@@ -163,6 +163,19 @@ class Vyb(T.Base):
             self.assertEqual(self.meta("--court", "2606", "--judge", "Вигаданко С. А.", roky="2024"), [120000001, 120000003, 120000004])
         self.assertEqual(self.m.UVAGA, [])
 
+    def test_pidkazka_za_nulia_489(self):
+        """За ПІБ нічого немає, а схоже прізвище в суді є — воно в попередженні, зокрема коли інший суддя запиту знайшовся."""
+        ye = lambda: [u for u in self.m.UVAGA if "не знайдено жодного запису ПІБ" in u]
+        self.assertEqual(self.meta("--court", "2606", "--judge", "Вовк Б. Б."), [])
+        self.assertEqual(ye(), ["за --judge «Вовк Б. Б.» не знайдено жодного запису ПІБ, але за рештою умов є схожі прізвища: «Вовк С.», «Вовк С. А.», «Вовк С. В.». Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»"])
+        self.assertEqual(self.meta("--judge", "Іванов І. І.; Вовк Б. Б."), [125000001])
+        self.assertEqual((len(ye()), "«Вовк Б. Б.»" in ye()[0]), (1, True))
+        for q in ("Вовк С. В.", "Немає", "Вовк Б. Б.; Вовк С. А."):
+            self.meta("--court", "2606", "--judge", q)
+            self.assertEqual(len(ye()), q.startswith("Вовк Б."), q)
+        _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", "Вовк Б. Б.")
+        self.assertIn("є схожі прізвища: «Вовк С.», «Вовк С. В.»", str(kod))
+
     def test_prefiksy_pislia_onovlennia(self):
         """Файл префіксів, старіший за архів року, обчислюється знову."""
         def courts():
@@ -275,6 +288,14 @@ class Suddia(unittest.TestCase):
         for x in ("звільн", "декр", "переведений до ГС м. Києва", "суддя ВСУ", "2 склад"):                               # примітка — не друге прізвище
             self.assertEqual(E.jparse(f"Вигаданко І.В.({x})")[0], {("вигаданко", "ів")}, x)
         self.assertEqual([len(E.hrupuvaty_pib(x)) for x in (["Нова Н. Г.", "Нова(Давня) Н. Г."], ["Вигаданко (С.А.) С. А.", "Вигаданко (В.Д.) В. Д."])], [1, 2])
+
+
+    def test_skhozhi_489(self):
+        z = ["Мельниченко О. О.", "Мельничук О. О.", "Коваль Іван Сергійович", "Петрук Сергій Іванович", "Мельниченко П. П.", None]
+        self.assertEqual(E.skhozhi_pib("Мельниченко Ю. Ю.", z), ["Мельниченко О. О.", "Мельниченко П. П.", "Мельничук О. О."])
+        self.assertEqual(E.skhozhi_pib("Мельниченко О. О.", z), ["Мельниченко П. П.", "Мельничук О. О."])                 # той, що відповідає, — не підказка
+        self.assertEqual((E.skhozhi_pib("Гнатюк Ганна Іванівна", ["Щур Ірина Іванівна"]), E.skhozhi_pib("Мельниченко Ю. Ю.", z, 1)), ([], ["Мельниченко О. О."]))
+        self.assertEqual((E.bez_zbihu_pib(None, z), E.bez_zbihu_pib("Коваль І. С.; ", z)), ([], []))
 
 
 class Sud(unittest.TestCase):
