@@ -332,7 +332,7 @@ class Zatrymka19_20(unittest.TestCase):
         self.assertEqual(p['dzherela'], {'2025': 'індекс edrsr-indeks (тест)'})
         self.assertIn('надходження', p['pokaznyk'])
         self.assertEqual(p['vylucheno_status0'], 7)
-        self.assertTrue(any('вилучено з доступу' in u for u in p['poperedzhennia']))
+        self.assertTrue(any('без загального доступу' in u for u in p['poperedzhennia']))
         self.assertTrue(any('а не встановлена затримка надсилання' in u for u in p['poperedzhennia']))
         import openpyxl
         wb = openpyxl.load_workbook(tsv.replace('.tsv', '.xlsx'))

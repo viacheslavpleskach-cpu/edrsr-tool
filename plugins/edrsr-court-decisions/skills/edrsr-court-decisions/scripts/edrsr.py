@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.9.2 (24.12.2026; реєстр пропозицій № 373): документи зі status 0 за останні дні надходження,
+Автор: В'ячеслав Плескач. Версія 4.9.3 (24.12.2026; реєстр пропозицій № 374): документи зі status 0 названо «без загального
+доступу», а не «вилучено з доступу»: більшість із них ніхто не вилучав — доступ відкладено чи обмежено законом; ухвали про обшук і
+негласні слідчі (розшукові) дії, що надійшли менш як рік тому, — окремо, «доступ відкладено на рік» (vidkladeno_na_rik у підсумку).
+Вибірки не змінилися. Версія 4.9.2 (24.12.2026; реєстр пропозицій № 373): документи зі status 0 за останні дні надходження,
 яким реєстр ще не поставив дати оприлюднення (вона дорівнює даті надходження), названо окремо — «імовірно, ще не відкрито», а не
 «вилучено з доступу» (meta, all, nove, doc, zatrymka); у підсумку — imovirno_ne_vidkryti. Версія 4.9.1 (24.12.2026; реєстр пропозицій № 363): приклади — з вигаданими ПІБ, номерами
 справ і doc_id; логіка не змінилася. Версія 4.9.0 (24.12.2026; повний аудит 23.12.2026, № 2–4, 6, 25): запит, записаний інакше, не дає мовчазного
@@ -204,7 +207,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.9.2'
+VERSION = '4.9.3'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1402,21 +1405,39 @@ def ostannia_publikatsiia(con, d):
                        f"WHERE substr(date_publ,1,10) <= '{kyiv_now():%Y-%m-%d}'").fetchone()[0] or ''
 
 
+# 4.9.3 (реєстр пропозицій № 374): загальний доступ через рік після внесення до реєстру (ч. 4 ст. 4 Закону «Про доступ до судових
+# рішень», п. 1 розд. VIII Порядку ведення ЄДРСР). Коди категорій: обшук житла чи іншого володіння, негласна слідча дія.
+VIDKLADENI_KATEHORII = ('40467', '40473')
+
+
+def vidkladeno_na_rik(rows, cols):
+    """Скільки рядків без загального доступу — ухвали, доступ до яких закон відкладає на рік (рік після надходження не минув)."""
+    ki, ri = cols.index('category_code'), cols.index('receipt_date')
+    n = kyiv_now()
+    mezha_ = f'{n.year - 1}-{n:%m-%d}'
+    return sum((r[ki] or '') in VIDKLADENI_KATEHORII and (r[ri] or '') > mezha_ for r in rows)
+
+
+def tekst_vidkladenykh(n):
+    return (f'; з них {n} — ухвали про обшук чи негласні слідчі (розшукові) дії, що надійшли менш як рік тому: доступ відкладено на рік '
+            '(ч. 4 ст. 4 Закону «Про доступ до судових рішень»; за категорією в даних)') if n else ''
+
+
 def podil_status0(vyl, cols, ostanni):
-    """Рядки зі status 0 → (вилучені з доступу, імовірно ще не відкриті). ostanni: рік архіву → остання дата оприлюднення
+    """Рядки зі status 0 → (без загального доступу, імовірно ще не відкриті). ostanni: рік архіву → остання дата оприлюднення
     в джерелі цього року або функція без аргументів, що її дає (викликається лише за потреби)."""
-    ri, pi, yi = (cols.index(c) for c in ('receipt_date', 'date_publ', 'archive_year'))
+    ri, pi, yi, ki = (cols.index(c) for c in ('receipt_date', 'date_publ', 'archive_year', 'category_code'))
     vidomi, vylucheni, nevidkryti = {}, [], []
     for r in vyl:
         nove = False
-        if r[ri] and r[ri] == r[pi]:
+        if r[ri] and r[ri] == r[pi] and (r[ki] or '') not in VIDKLADENI_KATEHORII:   # 4.9.3: обшук відкриють не завтра, а за рік
             y = str(r[yi])
             if y not in vidomi:
                 o = ostanni.get(y, '')
                 vidomi[y] = (o() if callable(o) else o) or ''
             try:
                 nove = r[ri] <= vidomi[y] and robochykh_dniv(r[ri], vidomi[y]) <= NEVIDKRYTI_ROB_DNIV
-            except ValueError:                     # дата не того вигляду — як раніше, «вилучено»
+            except ValueError:                     # дата не того вигляду — «без загального доступу»
                 pass
         (nevidkryti if nove else vylucheni).append(r)
     return vylucheni, nevidkryti
@@ -1434,7 +1455,7 @@ def tekst_nevidkrytykh(n):
     """Початок попередження про документи, яких реєстр, імовірно, ще не відкрив."""
     d1, d2 = ('.'.join(reversed(x.split('-'))) for x in n['nadiishly'])
     return (f"{n['dokumentiv']} документів (status 0), що надійшли {d1 if d1 == d2 else d1 + '–' + d2}, імовірно, ще не відкрито: "
-            'це останні дні даних, реєстр зазвичай відкриває документ наступного робочого дня — не називати їх вилученими')
+            'це останні дні даних, реєстр зазвичай відкриває документ наступного робочого дня')
 
 
 def write_tsv(path, cols, rows):
@@ -1977,7 +1998,7 @@ def cmd_meta(a):
                 w.append('false')
             else:
                 w.append('judge IN (' + ','.join("'" + v.replace("'", "''") + "'" for v in hit) + ')')
-        # 3.11: вилучені (status 0) не фільтруються в SQL — їх рахуємо й називаємо, у результат — лише з --include-removed
+        # 3.11: документи без загального доступу (status 0) не фільтруються в SQL — їх рахуємо й називаємо, у результат — лише з --include-removed
         parts.append(f"SELECT *{zm}, '{y}' AS archive_year FROM {P}" + (' WHERE ' + ' AND '.join(w) if w else ''))
     if not parts:
         parts.append(f"SELECT {', '.join('NULL::VARCHAR AS ' + c for c in KOLONKY + KOLONKY_NEOBOV)}, NULL AS archive_year WHERE false")
@@ -2000,16 +2021,16 @@ def cmd_meta(a):
     write_tsv(a.out, cols, rows)
     log(f'Відібрано {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     vylucheni, nevidkryti = podil_status0(vyl, cols, ostanni)
-    nv = nevidkryti_pidsumok(nevidkryti, cols)
+    nv, vr = nevidkryti_pidsumok(nevidkryti, cols), vidkladeno_na_rik(vylucheni, cols)
     if nv:
         uvaga(tekst_nevidkrytykh(nv) + ('; тексту немає' if a.include_removed else
                                         '; у результат не включено, перелік — з --include-removed'))
     if vylucheni:
         if a.include_removed:
-            log(f'  з них вилучено з доступу (status 0, тексту немає): {len(vylucheni)}')
+            log(f'  з них без загального доступу (status 0, тексту немає): {len(vylucheni)}' + tekst_vidkladenykh(vr))
         else:
-            uvaga(f'ще {len(vylucheni)} документів за цими умовами вилучено з доступу (status 0) — у результат не включено; '
-                  f'перелік — з --include-removed')
+            uvaga(f'ще {len(vylucheni)} документів за цими умовами — без загального доступу (status 0: у даних є лише реквізити, тексту '
+                  'немає) — у результат не включено; перелік — з --include-removed' + tekst_vidkladenykh(vr))
     namesakes = []
     for t_ in bez_zbihu_pib(a.judge, vsi_pib):
         uvaga(t_ + '. Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»')
@@ -2045,7 +2066,7 @@ def cmd_meta(a):
         namesakes = [{'zapys': v, 'dokumentiv': n, 'zbig': NAZVY_RIVNIV.get(riv[v], '')}
                      for v, n in sorted(cnt.items(), key=lambda x: -x[1])]
     write_sources(a.out, used)
-    write_pidsumok(a.out, 'meta', used, dokumentiv=len(rows), vylucheno_status0=len(vyl), imovirno_ne_vidkryti=nv,
+    write_pidsumok(a.out, 'meta', used, dokumentiv=len(rows), vylucheno_status0=len(vyl), imovirno_ne_vidkryti=nv, vidkladeno_na_rik=vr,
                    vylucheno_vkliucheno=bool(a.include_removed), roky=[years[0], years[-1]],
                    suddia_zapysy=namesakes)
     return a.out
@@ -2239,17 +2260,17 @@ def cmd_doc(a):
     log(f'Знайдено {len(found)} з {len(ids)} → {a.out}' + (f'; не знайдено: {", ".join(sorted(left))}' if left else ''))
     vyl = [r for r in found if r[cols.index('status')] == '0']
     vylucheni, nevidkryti = podil_status0(vyl, cols, ostanni)
-    nv = nevidkryti_pidsumok(nevidkryti, cols)
+    nv, vr = nevidkryti_pidsumok(nevidkryti, cols), vidkladeno_na_rik(vylucheni, cols)
     if nv:
         uvaga(tekst_nevidkrytykh(nv) + '; тексту немає')
     if vylucheni:
-        uvaga(f'{len(vylucheni)} із знайдених документів вилучено з доступу (status 0) — тексту немає')
+        uvaga(f'{len(vylucheni)} із знайдених документів — без загального доступу (status 0), тексту немає' + tekst_vidkladenykh(vr))
     write_sources(a.out, used)
     if left and not strogyi():
         mezha('ne_znaideno', {'doc_id': sorted(left, key=int), 'perevireni_roky_arkhiviv': perevireni_roky,
                               'indeks': 'перевірено' if (not a.years and not a.local and indeks()) else 'не використано'})
     write_pidsumok(a.out, 'doc', used, dokumentiv=len(found), ne_znaideno=sorted(left), vylucheno_status0=len(vyl),
-                   imovirno_ne_vidkryti=nv)
+                   imovirno_ne_vidkryti=nv, vidkladeno_na_rik=vr)
 
 
 # ---------------------------------------------------------------- nove (4.0)
@@ -2422,11 +2443,11 @@ def cmd_nove(a):
     write_tsv(a.out, cols, rows)
     log(f'Оприлюднено з {vid}: {len(rows)} документів за {time.time() - t:.1f} с → {a.out}')
     vylucheni, nevidkryti = podil_status0(vyl, cols, ost_rokiv)
-    nv = nevidkryti_pidsumok(nevidkryti, cols)
+    nv, vr = nevidkryti_pidsumok(nevidkryti, cols), vidkladeno_na_rik(vylucheni, cols)
     if nv:
         uvaga(tekst_nevidkrytykh(nv) + ('; тексту немає' if a.include_removed else '; у результат не включено'))
     if vylucheni and not a.include_removed:
-        uvaga(f'ще {len(vylucheni)} документів за цими умовами вилучено з доступу (status 0) — у результат не включено')
+        uvaga(f'ще {len(vylucheni)} документів за цими умовами — без загального доступу (status 0) — у результат не включено' + tekst_vidkladenykh(vr))
     write_sources(a.out, used)
     # 4.3.0 (аудит № 6): межі перевірки за днями — що запитано, що підтверджено даними, чого не підтверджено
     pid_do = min(pokryto_do, do) if pokryto_do else None
@@ -2451,7 +2472,7 @@ def cmd_nove(a):
     for pr in prymitky:
         tekst += f' Примітка: {pr}.'
     log('Підсумок: ' + tekst)
-    write_pidsumok(a.out, 'nove', used, dokumentiv=len(rows), vylucheno_status0=len(vyl), imovirno_ne_vidkryti=nv, oprylyudneno_z=vid,
+    write_pidsumok(a.out, 'nove', used, dokumentiv=len(rows), vylucheno_status0=len(vyl), imovirno_ne_vidkryti=nv, vidkladeno_na_rik=vr, oprylyudneno_z=vid,
                    oprylyudneno_do=do, suddia_zapysy=judge_hits, pidtverdzheno_do=pid_do, nastupnyi_vid=nepidtv[0] if nepidtv else
                    (dt.date.fromisoformat(do) + dt.timedelta(days=1)).isoformat(), pidsumok_tekst=tekst)
 
@@ -2744,7 +2765,7 @@ def cmd_texts(a):
     zapysaty_publikatsii(a.dir, pub)
     uvaga_publikatsii(pub, a.dir)
     if bez_url:
-        uvaga(f'{len(bez_url)} документів вибірки без посилання на текст (переважно вилучені, status 0) — текстів немає')
+        uvaga(f'{len(bez_url)} документів вибірки без посилання на текст (переважно без загального доступу, status 0) — текстів немає')
     balans = gotovi + (n - len(fails)) + len(fails) == len(rows)
     onovyty_pidsumok(a.inp + '.pidsumok.json', teksty={
         'odynytsia': 'документ (doc_id)', 'vhid': len(vsi), 'z_posylanniam': len(rows), 'bez_posylannia': len(bez_url),
@@ -3087,7 +3108,7 @@ def xlsx_report(rows, path, sources=None, dirpath=None):
         extra = {'_zatrymka': (d2 - d1).days if d1 and d2 else None}
         if dirpath:
             ok = r['doc_id'] in dijsni
-            extra['_tekst'] = nep.get(r['doc_id']) or ('є' if ok else 'немає (не завантажено або вилучено)')
+            extra['_tekst'] = nep.get(r['doc_id']) or ('є' if ok else 'немає (не завантажено або немає загального доступу)')
             v = pub.get(r['doc_id'])
             extra['_publ'] = NAZVY_PUBLIKATSII[v['publikatsiia']] if v else ''
             extra['_motyvy'] = NAZVY_PRYDATNOSTI[v['prydatnist_motyvy']] if v else 'ні (тексту немає)'
@@ -3436,7 +3457,7 @@ def cmd_zatrymka(a):
         uvaga(tekst_nevidkrytykh(nv_sud) + '; у показники не увійшли')
     vyl_bez_nv = (vyl_sud or 0) - (nv_sud['dokumentiv'] if nv_sud else 0)
     if vyl_bez_nv > 0:
-        uvaga(f'{vyl_bez_nv} документів суду за цими умовами вилучено з доступу (status 0) — у показники не увійшли')
+        uvaga(f'{vyl_bez_nv} документів суду за цими умовами — без загального доступу (status 0) — у показники не увійшли')
     if not (getattr(a, 'kind', None) or getattr(a, 'form', None)):
         uvaga('показники охоплюють усі види судочинства й форми рішень разом: для порівняння судді з іншими суддями '
               'дивіться аркуш «За видом і формою» або задайте --kind і --form')
@@ -3746,7 +3767,7 @@ def cmd_erdr(a):
         uvaga(f'{len(zamina)} пар номерів в одному документі різняться однією цифрою (можлива описка заміною) — обидва '
               f'номери лишаються, текст не виправлено; перелік → {fo}')
     if bez:
-        uvaga(f'для {bez} документів немає тексту в {a.dir} (не завантажено або вилучено) — не перевірено')
+        uvaga(f'для {bez} документів немає тексту в {a.dir} (не завантажено або немає загального доступу) — не перевірено')
     uvaga('пов\'язані провадження знайдено лише в межах вибірки (--in); справи інших судів чи періодів — окремою '
           'вибіркою (meta) і texts')
     write_pidsumok(a.out, 'erdr', [], dokumentiv=len(rows), z_nomerom=len(za_doc), bez_tekstu=bez,
@@ -3994,7 +4015,7 @@ def cmd_erdr_ix(a):
     elif any('bez_adresy' in x for x in k_):
         bez_adr = sum(x.get('bez_adresy', 0) for x in k_)
         if bez_adr:
-            uvaga(f'у покажчику ЄРДР {bez_adr} документів не вилучено з доступу, але в метаданих немає адреси тексту — їхні '
+            uvaga(f'у покажчику ЄРДР {bez_adr} документів мають загальний доступ, але в метаданих немає адреси тексту — їхні '
                   f'номери ЄРДР не охоплено')
     else:
         bez_adr = None
@@ -4016,18 +4037,18 @@ def cmd_erdr_ix(a):
     mezha('pokazhchyk_erdr', {'reliz': meta.get('tag'), 'zibrano': meta.get('zibrano'), 'perevireno': perev,
                               'ne_zavantazheno': ne_zav, 'nemaie_failu_404': bez_failu,
                               'vylucheno': vyl, 'bez_adresy_tekstu': bez_adr if bez_adr is not None else
-                              'невідомо (у старій схемі входять у «вилучено»)',
+                              'невідомо (у старій схемі входять у «vylucheno»)',
                               'neprydatnyi_tekst': neprydatni if neprydatni is not None else 'невідомо (бракує даних за окремі або всі роки)',
                               'z_tekstom_bez_nomera': bez_nomera if bez_nomera is not None else 'невідомо (бракує даних за окремі або всі роки)',
                               'sudy': list(meta.get('sudy', {})), 'roky': meta.get('roky'), 'zminy_pislia_zboru': zminy,
                               'chastkovi_pokaznyky': mixed, 'kilkist_za_rokamy': by_year,
                               'ne_v_metadanykh': meta.get('ne_v_metadanykh')})
     uvaga(f"покажчик ЄРДР охоплює лише суди: {sudy}; {meta['vyd']}; ухвалені {meta['roky'][0]}–{meta['roky'][-1]} рр.; "
-          f"лише документи з текстом (вилучені з доступу — ні); збірка {meta['zibrano'].replace('T', ' ')} "
+          f"лише документи з текстом (без загального доступу, status 0, — ні); збірка {meta['zibrano'].replace('T', ' ')} "
           f"(реліз {meta['tag']}). Справи інших судів — вибіркою meta, texts і erdr --in")
     if not rows:
         uvaga('збігів у покажчику ЄРДР не виявлено. Це не означає, що рішень із цим номером немає: покажчик охоплює лише '
-              'названі суди, роки й документи з текстом (без вилучених з доступу й тих, що не завантажилися); інші суди — '
+              'названі суди, роки й документи з текстом (без тих, що не мають загального доступу чи не завантажилися); інші суди — '
               'вибіркою meta → texts → erdr --in, окремі акти — пошуком на сайті реєстру')
     write_pidsumok(a.out, 'erdr', [], dzherelo=f"покажчик ЄРДР {meta['tag']} (збірка {meta['zibrano']})",
                    nomery=nomery_17, z_spravy=sorted(z_spravy), dokumentiv=len(rows), imovirnykh=len(imov),
@@ -4088,7 +4109,7 @@ def main():
                                            '(напр. вивід protokoly_poshuk.py) або список, по номеру в рядку')
         p.add_argument('--from', dest='date_from', help='дата ухвалення від, РРРР-ММ-ДД')
         p.add_argument('--to', dest='date_to', help='дата ухвалення до, РРРР-ММ-ДД')
-        p.add_argument('--include-removed', action='store_true', help='включити документи зі status=0 (вилучені, без тексту)')
+        p.add_argument('--include-removed', action='store_true', help='включити документи зі status=0 (без загального доступу: лише реквізити, без тексту)')
 
     m = sp.add_parser('meta'); filters(m); m.add_argument('--out', required=True)
     zt = sp.add_parser('zatrymka', help='дні від ухвалення до надходження до реєстру: суддя на тлі суду'); filters(zt)

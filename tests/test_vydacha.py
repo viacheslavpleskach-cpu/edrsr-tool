@@ -509,7 +509,7 @@ class Vybirka(T.Base):
 
     def test_vylucheni_i_napysannia(self):
         self.assertEqual(self.meta("--case", "757/3/24"), [])
-        self.assertIn("ще 1 документів за цими умовами вилучено з доступу (status 0)", self.m.UVAGA[0])
+        self.assertIn("ще 1 документів за цими умовами — без загального доступу (status 0", self.m.UVAGA[0])
         self.meta("--case", "990SCGC/4/24")
         self.assertIn("номер справи в реєстрі записано іншими літерами, ніж у запиті (у [дужках] — кириличні): 990S[С]G[С]/4/24", "\n".join(self.m.UVAGA))
         self.meta("--case", "757/2/24")
@@ -559,7 +559,7 @@ class Vybirka(T.Base):
         rows, m, _ = self.pusk("doc", "--years", "2024-2025", "--id", "900, №125000001; https://reyestr.court.gov.ua/Review/120000003, щось, 777, 900")
         self.assertEqual(sorted(r["doc_id"] for r in rows), ["120000003", "125000001", "900"])
         u = "\n".join(m.UVAGA)
-        for x in ("не розпізнано як doc_id (1 з 6 елементів запиту): щось", "doc_id 777, 900: для номерів до 23,9 млн", "1 із знайдених документів вилучено з доступу"):
+        for x in ("не розпізнано як doc_id (1 з 6 елементів запиту): щось", "doc_id 777, 900: для номерів до 23,9 млн", "1 із знайдених документів — без загального доступу"):
             self.assertIn(x, u)
         self.assertEqual(m.MEZHI["ne_znaideno"]["doc_id"], ["777"])
         self.assertTrue(any(x.startswith("Знайдено 3 з 4") and x.endswith("не знайдено: 777") for x in m.ZHURNAL), m.ZHURNAL)
@@ -710,7 +710,7 @@ class Vydacha(unittest.TestCase):
                 r, m, p = self.pusk("nove", *(() if "--vid" in argv or "--dniv" in argv else ("--vid", "2026-12-10")), *argv)
                 self.assertEqual(r, ochik)
                 self.assertEqual((p["dokumentiv"], p["pidtverdzheno_do"], p["nastupnyi_vid"]), (len(ochik), "2026-12-16", "2026-12-17"))
-                self.assertEqual(any("вилучено з доступу (status 0)" in u for u in m.UVAGA), argv in ((), ("--court", "2606"), ("--court", "4824, 2606"), ("--kind", "1, 2"), ("--judge", "Вигадько С. В."), ("--vid", "2026-12-14"), ("--vid", "15.12.2026"), ("--dniv", "2")))
+                self.assertEqual(any("без загального доступу (status 0" in u for u in m.UVAGA), argv in ((), ("--court", "2606"), ("--court", "4824, 2606"), ("--kind", "1, 2"), ("--judge", "Вигадько С. В."), ("--vid", "2026-12-14"), ("--vid", "15.12.2026"), ("--dniv", "2")))
         self.assertEqual({k: self.rows[0][k] for k in ("court_name", "judgment_form", "date_publ", "archive_year")}, {"court_name": "Печерський районний суд міста Києва", "judgment_form": "Ухвала", "date_publ": "2026-12-15", "archive_year": "2026"})
 
     def test_nove_suddia(self):
@@ -765,7 +765,7 @@ class Vydacha(unittest.TestCase):
         self.ix()
         r, m, p = self.pusk("doc", "--id", "140000003,140000001,120000009")
         self.assertEqual((sorted(r), p["ne_znaideno"], p["vylucheno_status0"]), ([120000009 - 14 * 10 ** 7, 1, 3], [], 1))
-        self.assertIn("1 із знайдених документів вилучено з доступу (status 0) — тексту немає", m.UVAGA)
+        self.assertIn("1 із знайдених документів — без загального доступу (status 0), тексту немає", m.UVAGA)
         r, m, p = self.pusk("doc", "--id", "140000001,140000077", "--dzherelo", "indeks")
         self.assertEqual((r, p["ne_znaideno"], p["mezhi_perevirky"]["neperevireno"]["doc_id"]), ([1], ["140000077"], ["140000077"]))
         self.assertTrue(any("1 doc_id не знайдено в індексі (140000077)" in u for u in m.UVAGA))
@@ -990,7 +990,7 @@ class Erdr(unittest.TestCase):
             self.assertEqual(sorted((x["erdr"], x["doc_id"]) for x in r), [(N1, "11"), (N3, "12")])
             r, u, _ = pusk(nomer=N2, zibrano="2026-12-19T11:00", kilkist=dict(nemaie_failu=3, bez_adresy=4, neprydatnyi_tekst=5, bez_nomera=6, vylucheno=7, ne_zavantazheno=8))
             self.assertEqual(r, [])
-            for x in ("понад 3 доби тому", "збігів у покажчику ЄРДР не виявлено", "(404): 3, і тих, що не завантажилися (повтор — під час дорахунку): 8", "4 документів не вилучено з доступу", "5 документів мають порожній чи закороткий текст"):
+            for x in ("понад 3 доби тому", "збігів у покажчику ЄРДР не виявлено", "(404): 3, і тих, що не завантажилися (повтор — під час дорахунку): 8", "4 документів мають загальний доступ", "5 документів мають порожній чи закороткий текст"):
                 self.assertIn(x, u)
             self.assertNotIn("понад 3 доби", pusk(nomer=N2, zibrano="2026-12-19T13:00")[1])
             self.assertIn(f"номер ЄРДР має 17 цифр; {N1[:-1]}", pusk(nomer=N1[:-1])[1])

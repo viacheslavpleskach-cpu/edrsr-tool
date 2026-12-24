@@ -139,7 +139,7 @@ class Vyb(T.Base):
         """З --include-removed документи є в результаті — попередження «не включено» було б неправдою."""
         rows, m, _ = self.pusk("meta", "--years", "2024", "--case", "757/3/24", "--include-removed")
         self.assertEqual((len(rows), [u for u in m.UVAGA if "не включено" in u]), (1, []))
-        self.assertTrue(any("з них вилучено з доступу" in x for x in m.ZHURNAL))
+        self.assertTrue(any("з них без загального доступу" in x for x in m.ZHURNAL))
 
     def test_doc_mezhi_zapytu(self):
         """Підсумок doc: що запитано, що розпізнано, що не знайдено і чи перевірено індекс."""
@@ -764,7 +764,7 @@ class Erdr(unittest.TestCase):
             self.assertFalse(any("без відбитків" in x or "понад 3 доби" in x for x in u))
             z, u = pusk({"2023": povni["2023"], "2024": {"ne_zavantazheno": 1}})                                    # один рік — старої схеми
             nev = "невідомо (бракує даних за окремі або всі роки)"
-            self.assertEqual((z["ne_zavantazheno"], z["nemaie_failu_404"], z["vylucheno"], z["bez_adresy_tekstu"], z["neprydatnyi_tekst"], z["z_tekstom_bez_nomera"]), (None, None, None, "невідомо (у старій схемі входять у «вилучено»)", nev, nev))
+            self.assertEqual((z["ne_zavantazheno"], z["nemaie_failu_404"], z["vylucheno"], z["bez_adresy_tekstu"], z["neprydatnyi_tekst"], z["z_tekstom_bez_nomera"]), (None, None, None, "невідомо (у старій схемі входять у «vylucheno»)", nev, nev))
             self.assertEqual(z["chastkovi_pokaznyky"], {k: {"vidomo": povni["2023"][k], "nevidomi_roky": ["2024"]} for k in ("nemaie_failu", "bez_adresy", "neprydatnyi_tekst", "bez_nomera")})
             self.assertEqual(z["zminy_pislia_zboru"], "зміни метаданих і текстів після збору документа не відстежено (реліз без відбитків)")
             self.assertTrue(any("без відбитків метаданих" in x for x in u))
