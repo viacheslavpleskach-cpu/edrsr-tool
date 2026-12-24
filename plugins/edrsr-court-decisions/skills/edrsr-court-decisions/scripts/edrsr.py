@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.9.3 (24.12.2026; реєстр пропозицій № 374): документи зі status 0 названо «без загального
+Автор: В'ячеслав Плескач. Версія 4.10.0 (24.12.2026; реєстр пропозицій № 375): команда poiava — коли рядок уперше з'явився в наборі
+ЄДРСР і коли документ отримав (чи втратив) загальний доступ, за журналом щоденних зрізів (zhurnal_indeks.py, релізи z-…,
+zhurnal_meta.json; EDRSR_ZHURNAL — інша адреса чи тека). Версія 4.9.3 (24.12.2026; реєстр пропозицій № 374): документи зі status 0 названо «без загального
 доступу», а не «вилучено з доступу»: більшість із них ніхто не вилучав — доступ відкладено чи обмежено законом; ухвали про обшук і
 негласні слідчі (розшукові) дії, що надійшли менш як рік тому, — окремо, «доступ відкладено на рік» (vidkladeno_na_rik у підсумку).
 Вибірки не змінилися. Версія 4.9.2 (24.12.2026; реєстр пропозицій № 373): документи зі status 0 за останні дні надходження,
@@ -207,7 +209,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.9.3'
+VERSION = '4.10.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -3313,6 +3315,119 @@ def cmd_all(a):
     cmd_report(a)
 
 
+# ---------------------------------------------------------------- poiava (4.10.0, № 375)
+# Журнал появи й відкриття записів (zhurnal_indeks.py): релізи z-… у edrsr-indeks, опис — zhurnal_meta.json у main.
+ZHURNAL_IX = os.environ.get('EDRSR_ZHURNAL', 'https://raw.githubusercontent.com/viacheslavpleskach-cpu/edrsr-indeks/main/zhurnal_meta.json')
+POIAVA_COLS = ('doc_id', 'cause_num', 'court_name', 'judge', 'judgment_form', 'adjudication_date', 'receipt_date', 'date_publ', 'status',
+               'poiava', 'poiava_vid', 'poiava_do', 'status_poiavy', 'vidkryto_vid', 'vidkryto_do', 'zakryto_vid', 'zakryto_do',
+               'znyk_vid', 'znyk_do', 'web_url')
+
+
+def zhurnal_teka():
+    """→ (опис журналу, шлях до podii.parquet у кеші)."""
+    import hashlib
+    src = ZHURNAL_IX
+    if os.path.isdir(src):
+        src = os.path.join(src, 'zhurnal_meta.json')
+    try:
+        if os.path.isfile(src):
+            meta, base = json.load(open(src, encoding='utf-8')), os.path.dirname(os.path.abspath(src))
+        else:
+            meta, base = json.loads(http_get(src, 30)), None
+        if meta.get('format') != 1:
+            raise ValueError(f"невідомий формат {meta.get('format')} — оновіть edrsr.py")
+        info = meta['files']['podii.parquet']
+        d = os.path.join(CACHE, 'zhurnal', meta['tag'])
+        p = os.path.join(d, 'podii.parquet')
+        if not kesh_tsilyi(p, info['bytes'], info['sha256']):
+            os.makedirs(d, exist_ok=True)
+            tmp = f'{p}.{os.getpid()}'
+            with open(tmp, 'wb') as f:
+                f.write(open(os.path.join(base, meta['tag'], 'podii.parquet'), 'rb').read() if base else
+                        http_get(f"https://github.com/{meta['repo']}/releases/download/{meta['tag']}/podii.parquet", 600))
+            if hashlib.sha256(open(tmp, 'rb').read()).hexdigest() != info['sha256']:
+                os.remove(tmp)
+                raise ValueError('podii.parquet: sha256 не збігається')
+            os.replace(tmp, p)
+        _ = meta['bazovyi']['zibrano'], meta['ostannii']['novi_do'], meta['zrizy']
+        return meta, p
+    except Exception as e:
+        sys.exit(f'Журнал появи записів недоступний ({str(e)[:150]}). Без нього точної дати появи немає: найближча — дата надходження (receipt_date).')
+
+
+def poiava_riadok(r, podii, meta, zrizy):
+    """Поля журналу для рядка вибірки: poiava (словами), межі подій «від зрізу — до зрізу», status_poiavy."""
+    def mezhi(n):
+        x = zrizy[n]
+        return x['poperednii'].replace('T', ' '), x['zibrano'].replace('T', ' ')
+    o = dict.fromkeys(POIAVA_COLS, '')
+    o.update({k: r.get(k) or '' for k in POIAVA_COLS if k in r})
+    podii = sorted(podii)
+    for n, p in podii:                       # відкриття, закриття, зникнення — остання подія кожного виду
+        if p in (2, 3, 4):
+            o[{2: 'vidkryto', 3: 'zakryto', 4: 'znyk'}[p] + '_vid'], o[{2: 'vidkryto', 3: 'zakryto', 4: 'znyk'}[p] + '_do'] = mezhi(n)
+    baz, ost = meta['bazovyi'], meta['ostannii']
+    if podii and podii[0][1] in (0, 1):
+        o['poiava'] = 'зафіксовано'
+        o['poiava_vid'], o['poiava_do'] = mezhi(podii[0][0])
+        o['status_poiavy'] = str(podii[0][1])
+    elif podii or (r.get('receipt_date') or '') <= baz['novi_do'] and int(r.get('archive_year') or 0) >= baz['roky'][0]:
+        o['poiava'] = f"до початку журналу ({baz['zibrano'][:10]})"
+    elif int(r.get('archive_year') or 0) < baz['roky'][0]:
+        o['poiava'] = f"рік не охоплено журналом (з {baz['roky'][0]})"
+    else:
+        o['poiava'] = f"у журналі ще немає (останній зріз {ost['zibrano'].replace('T', ' ')})"
+    return o
+
+
+def cmd_poiava(a):
+    zadano = [x for x in (a.id, a.case, a.inp) if x]
+    if len(zadano) != 1:
+        sys.exit('poiava: задайте одне з --id, --case або --in')
+    meta, p = zhurnal_teka()                 # до вибірки: без журналу вона не потрібна
+    if a.inp:
+        rows, used = read_tsv(a.inp), []
+    else:
+        vyb = a.out + '.vybirka.tsv'
+        ns = argparse.Namespace(**{**vars(a), 'out': vyb, 'include_removed': True})
+        if a.id:
+            cmd_doc(ns)
+        else:
+            for k in ('court', 'court_name', 'judge', 'judge_like', 'kind', 'form', 'instance', 'cat', 'case_file', 'date_from', 'date_to'):
+                setattr(ns, k, None)
+            cmd_meta(ns)
+        rows = read_tsv(vyb)
+        with open(vyb + '.pidsumok.json', encoding='utf-8') as f:
+            used = list(json.load(f)['dzherela'].items())
+        prybraty(vyb, vyb + '.pidsumok.json', vyb + '.dzherela.txt')
+    con, za = need('duckdb').connect(), {}
+    ids = [r['doc_id'] for r in rows]
+    for i in range(0, len(ids), 5000):
+        for d, n, x in con.execute(f"SELECT doc_id, zriz, podiia FROM read_parquet('{p}') WHERE doc_id IN ({','.join(ids[i:i + 5000])})").fetchall():
+            za.setdefault(str(d), []).append((n, x))
+    zrizy = {z['n']: z for z in meta['zrizy']}
+    out = [poiava_riadok(r, za.get(r['doc_id'], []), meta, zrizy) for r in rows]
+    write_tsv(a.out, list(POIAVA_COLS), [[o[c] for c in POIAVA_COLS] for o in out])
+    baz, ost = meta['bazovyi'], meta['ostannii']
+    zaf = sum(o['poiava'] == 'зафіксовано' for o in out)
+    log(f"Документів {len(out)}: появу зафіксовано {zaf}, відкриття — {sum(bool(o['vidkryto_do']) for o in out)}, закриття — "
+        f"{sum(bool(o['zakryto_do']) for o in out)} → {a.out}")
+    uvaga(f"журнал ведеться з {baz['zibrano'].replace('T', ' ')} (дані до {baz['novi_do']}), останній зріз — {ost['zibrano'].replace('T', ' ')} "
+          f"(дані до {ost['novi_do']}); подія сталася між двома зрізами, названими в рядку: це дата в наборі відкритих даних ДСА, а не "
+          'час на сайті реєстру')
+    zib = ((_IX or {}).get('meta', {}).get('chastyny', {}).get('potochna') or {}).get('zibrano', '')
+    if zib > ost['zibrano']:
+        uvaga(f"журнал відстає від індексу (збірка {zib.replace('T', ' ')}): події після останнього зрізу в ньому ще не враховано")
+    if zaf < len(out):
+        uvaga(f'для {len(out) - zaf} документів дати появи в журналі немає (причина — колонка poiava); найближча — дата надходження')
+    if ost['roky'][0] > baz['roky'][0]:
+        uvaga(f"журнал тепер стежить за роками надходження {ost['roky'][0]}–{ost['roky'][-1]}; пізніші зміни статусу документів "
+              'давніших років не фіксуються')
+    write_sources(a.out, used)
+    write_pidsumok(a.out, 'poiava', used, dokumentiv=len(out), zafiksovano=zaf,
+                   zhurnal={'tag': meta['tag'], 'bazovyi': baz, 'ostannii': ost})
+
+
 # ---------------------------------------------------------------- zatrymka (4.1)
 def _dni(d1, d2):
     import datetime as dt
@@ -4136,6 +4251,10 @@ def main():
     d.add_argument('--id', required=True, help='doc_id або посилання через кому')
     d.add_argument('--years', help='роки надходження, якщо відомі (інакше — від поточного назад)')
     d.add_argument('--out', default='doc.tsv')
+    pv = sp.add_parser('poiava', help="коли рядок з'явився в наборі ЄДРСР і коли документ отримав загальний доступ (журнал зрізів)"); common_src(pv)
+    pv.add_argument('--id', help='doc_id або посилання через кому'); pv.add_argument('--case', help='номер(и) справи через кому')
+    pv.add_argument('--in', dest='inp', help='готова вибірка (meta --include-removed, doc, nove)')
+    pv.add_argument('--years', help='роки надходження (для --id чи --case)'); pv.add_argument('--out', required=True)
     t = sp.add_parser('texts')
     t.add_argument('--in', dest='inp', required=True); t.add_argument('--dir', required=True)
     t.add_argument('--threads', type=int, default=16)
@@ -4162,7 +4281,7 @@ def main():
     if getattr(a, 'source', None):
         log('УВАГА: --source застарів і ігнорується; джерело задає --dzherelo (або --local).')
     {'check': cmd_check, 'courts': cmd_courts, 'meta': cmd_meta, 'doc': cmd_doc, 'nove': cmd_nove, 'texts': cmd_texts,
-     'grep': cmd_grep, 'report': cmd_report, 'all': cmd_all, 'zatrymka': cmd_zatrymka, 'erdr': cmd_erdr}[a.cmd](a)
+     'grep': cmd_grep, 'report': cmd_report, 'all': cmd_all, 'zatrymka': cmd_zatrymka, 'erdr': cmd_erdr, 'poiava': cmd_poiava}[a.cmd](a)
 
 
 if __name__ == '__main__':
