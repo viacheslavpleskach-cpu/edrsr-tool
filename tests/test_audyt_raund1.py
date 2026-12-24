@@ -23,8 +23,8 @@ class Ids11(unittest.TestCase):
     """№ 11: розбір doc_id — ?reg_numb, невідомі адреси, повтори."""
 
     def test_zmishanyi_zapyt(self):
-        ids, nev, pov, n = E.rozibraty_ids('?reg_numb=1234, https://reyestr.court.gov.ua/Review/138113059')
-        self.assertEqual(ids, ['1234', '138113059'])
+        ids, nev, pov, n = E.rozibraty_ids('?reg_numb=1234, https://reyestr.court.gov.ua/Review/140000002')
+        self.assertEqual(ids, ['1234', '140000002'])
         self.assertEqual((nev, pov, n), ([], [], 2))
 
     def test_inshyi_parametr_ne_pidstavliaietsia(self):
@@ -35,13 +35,13 @@ class Ids11(unittest.TestCase):
         self.assertEqual(nev, ['https://example.org/page?x=123456'])
 
     def test_povtory_i_nomer(self):
-        ids, nev, pov, n = E.rozibraty_ids('133055529; № 133055529\n0012345')
-        self.assertEqual(ids, ['133055529', '12345'])
-        self.assertEqual(pov, ['133055529'])
+        ids, nev, pov, n = E.rozibraty_ids('140000001; № 140000001\n0012345')
+        self.assertEqual(ids, ['140000001', '12345'])
+        self.assertEqual(pov, ['140000001'])
         self.assertEqual(n, 3)
 
     def test_doc_ids_sumisnist(self):
-        self.assertEqual(E.doc_ids('https://reyestr.court.gov.ua/Review/133055529-2606, 138113059'), {'133055529', '138113059'})
+        self.assertEqual(E.doc_ids('https://reyestr.court.gov.ua/Review/140000001-2606, 140000002'), {'140000001', '140000002'})
 
 
 class Chas14(unittest.TestCase):
@@ -167,15 +167,15 @@ class Indeks(unittest.TestCase):
         mp = os.path.join(pub2, 'meta.json')
         meta = json.load(open(mp, encoding='utf-8'))
         ch = meta['chastyny']['arkhiv']
-        # прибрати з опису файл, у якому лежить справа 757/28368/24 (як у сценарії аудитора)
+        # прибрати з опису файл, у якому лежить справа 757/99999/24 (як у сценарії аудитора)
         import hashlib
-        k = E.case_key('757/28368/24-к')
+        k = E.case_key('757/99999/24-к')
         shard = 'sprava_%03d.parquet' % (int(hashlib.md5(k.encode()).hexdigest()[:8], 16) % 128)
         self.assertIn(shard, ch['files'])
         del ch['files'][shard]
         json.dump(meta, open(mp, 'w', encoding='utf-8'))
         env = dict(self.renv, EDRSR_INDEKS=pub2, EDRSR_CACHE=os.path.join(self.tmp, 'cache_5'))
-        r = subprocess.run([sys.executable, '-I', T.SCRIPT, 'meta', '--case', '757/28368/24-к', '--years', '2024',
+        r = subprocess.run([sys.executable, '-I', T.SCRIPT, 'meta', '--case', '757/99999/24-к', '--years', '2024',
                             '--dzherelo', 'indeks', '--out', 'b.tsv'], cwd=self.work, env=env, capture_output=True,
                            encoding='utf-8', errors='replace', timeout=300)
         self.assertNotEqual(r.returncode, 0)                 # строгий режим: зупинка з назвою файла
@@ -207,7 +207,7 @@ class Indeks(unittest.TestCase):
         self.assertIn('індекс зберігає дні оприлюднення', r.stderr)
 
     def test_25_texts_zboi_u_pidsumku(self):
-        self.run_e('meta', '--case', '757/28368/24-к', '--years', '2024', '--out', 't.tsv', '--dzherelo', 'indeks')
+        self.run_e('meta', '--case', '757/99999/24-к', '--years', '2024', '--out', 't.tsv', '--dzherelo', 'indeks')
         rows = list(csv.DictReader(open(os.path.join(self.work, 't.tsv'), encoding='utf-8'), delimiter='\t'))
         for r in rows:
             r['doc_url'] = 'file:///nemaie/' + r['doc_id'] + '.rtf' if r.get('doc_url') else ''

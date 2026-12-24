@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('erdr_indeks', os.path.join(KORIN,
 X = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(X)
 
-N1, N2, NM = '12024000000001589', '42023000000000249', '52022000000000280'
+N1, N2, NM = '12024000000099999', '42023000000000249', '52022000000000280'
 
 
 def doc(doc_id, sprava, data, sud='4910', status='1'):

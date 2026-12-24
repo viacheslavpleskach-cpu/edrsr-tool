@@ -33,10 +33,10 @@ import test_erdr_indeks as TE               # noqa: E402
 E = T.E
 KOL = ['doc_id', 'cause_num', 'adjudication_date', 'receipt_date', 'judge', 'court_code', 'court_name', 'judgment_code',
        'judgment_form', 'doc_url', 'web_url', 'status', 'date_publ']
-SPRAVA = '757/28368/24-к'
-N = '12024000000000994'
+SPRAVA = '757/99999/24-к'
+N = '12024000000099994'
 
-SHAPKA = ('печерський районний суд міста києва\nСправа № 757/28368/24-к\nпр. 1-кп-2223/24\nУХВАЛА\nІМЕНЕМ УКРАЇНИ\n'
+SHAPKA = ('печерський районний суд міста києва\nСправа № 757/99999/24-к\nпр. 1-кп-2223/24\nУХВАЛА\nІМЕНЕМ УКРАЇНИ\n'
           '{data} Печерський районний суд міста Києва у складі:\nголовуючого судді - ОСОБА_1 ,\nза участю прокурора - '
           'ОСОБА_2 , обвинуваченого - ОСОБА_3 , захисника - ОСОБА_4 ,\nрозглянувши у відкритому судовому засіданні '
           '{predmet} у кримінальному провадженні № ' + N + ' від 22.05.2024 за обвинуваченням ОСОБА_3 у вчиненні '
@@ -230,7 +230,7 @@ class Erdr17(Robocha):
         self.assertEqual(an['nomery'][N]['zghadok'], 2)
         self.assertEqual(an['nomery'][inshyi]['zviazok'], 'zghadka')
         # erdr --in: колонка zviazok; спільний номер справ лише через згадку — не «за номерами провадження»
-        r1, r2 = ryadok('1', '2024-09-04'), ryadok('2', '2023-03-01', sprava='757/45822/23-к')
+        r1, r2 = ryadok('1', '2024-09-04'), ryadok('2', '2023-03-01', sprava='757/99998/23-к')
         t2 = SHAPKA.replace(N, inshyi).format(data='2023-03-01', predmet='клопотання') + MOTYVY + REZ['varta']
         E.zberehty_teksty(self.tx, [(r1, t), (r2, t2)])
         self.vybirka('v.tsv', [r1, r2])
@@ -245,11 +245,11 @@ class Erdr17(Robocha):
         self.assertEqual(p['spilni_za_nomeramy_provadzhennia'], {})         # але лише через згадку
 
     def test_opyska_zaminoiu_ne_vypravliaietsia(self):
-        t = ('у кримінальному провадженні № 12024000000000994. Матеріали кримінального провадження № '
-             '12024000000000944 направити.')
+        t = ('у кримінальному провадженні № 12024000000099994. Матеріали кримінального провадження № '
+             '12024000000099944 направити.')
         an = E.erdr_analiz(t, '2024-09-04')
-        self.assertEqual(set(an['nomery']), {'12024000000000994', '12024000000000944'})   # обидва лишаються
-        self.assertEqual(an['zamina'], [('12024000000000994', '12024000000000944')])
+        self.assertEqual(set(an['nomery']), {'12024000000099994', '12024000000099944'})   # обидва лишаються
+        self.assertEqual(an['zamina'], [('12024000000099994', '12024000000099944')])
 
     def test_pokazhchyk_staroho_vyrazu_2010(self):
         ix = TE.IndeksTests('test_imovirni')
@@ -257,7 +257,7 @@ class Erdr17(Robocha):
         try:
             rows = [TE.doc(1, '991/1/24', '2024-03-01')]
             # покажчик, зібраний старим виразом (роки 2010–2039): пара з роком 2010
-            ix.zapys(rows, {'1': (1, {'12010000000000001': 'shapka', '12024000000000994': 'shapka'}, [])})
+            ix.zapys(rows, {'1': (1, {'12010000000000001': 'shapka', '12024000000099994': 'shapka'}, [])})
             vyd = os.path.join(ix.d, 'vyd')
             TE.X.cmd_publikuj(types.SimpleNamespace(dir=ix.ix, repo='test/test', zalyshyty=2, lokalno=vyd, lantsiuh=''))
             env = {**os.environ, 'EDRSR_ERDR': vyd, 'HOME': ix.d, 'USERPROFILE': ix.d, 'EDRSR_CACHE': os.path.join(ix.d, 'kesh')}
@@ -301,7 +301,7 @@ class Zatrymka19_20(unittest.TestCase):
                         w.writerow([str(n), judge, '2025-01-01', f'2025-{1 + d // 28:02d}-{1 + d % 28:02d}']
                                    + [''] * (len(kol) - 4))
             E.write_pidsumok(a.out, 'meta', [(2025, 'індекс edrsr-indeks (тест)')], vylucheno_status0=7)
-        a = types.SimpleNamespace(court='2606', court_name=None, judge='Вовк С.В.', porih=30, top=5, min_dok=min_dok,
+        a = types.SimpleNamespace(court='2606', court_name=None, judge='Вигадько С.В.', porih=30, top=5, min_dok=min_dok,
                                   kind=None, form=None, out=os.path.join(self.tmp.name, 'z'))
         with mock.patch.object(E, 'cmd_meta', meta), mock.patch.object(E, 'log'):
             tsv = E.cmd_zatrymka(a)
@@ -309,15 +309,15 @@ class Zatrymka19_20(unittest.TestCase):
             return json.load(fh), tsv
 
     def test_19_i_20_dokumentiv(self):
-        p, _ = self.zapusk([('Вовк С. В.', [10] * 19), ('Бондар А. А.', [5] * 20), ('Гнатюк Б. Б.', [3] * 25)])
+        p, _ = self.zapusk([('Вигадько С. В.', [10] * 19), ('Бондар А. А.', [5] * 20), ('Гнатюк Б. Б.', [3] * 25)])
         self.assertIsNone(p['misce'])                                       # 19 < 20 — і для шуканого судді
         self.assertIn('менше 20', p['bez_mistsia'])
         self.assertEqual(p['suddiv'], 2)                                    # місце — лише групам із ≥ 20
-        p, _ = self.zapusk([('Вовк С. В.', [10] * 20), ('Бондар А. А.', [5] * 19), ('Гнатюк Б. Б.', [3] * 25)])
+        p, _ = self.zapusk([('Вигадько С. В.', [10] * 20), ('Бондар А. А.', [5] * 19), ('Гнатюк Б. Б.', [3] * 25)])
         self.assertEqual((p['misce'], p['suddiv']), (1, 2))
 
     def test_odnakova_mediana_riznyi_p90(self):
-        p, tsv = self.zapusk([('Вовк С. В.', [10] * 15 + [12] * 5), ('Бондар А. А.', [10] * 15 + [90] * 5),
+        p, tsv = self.zapusk([('Вигадько С. В.', [10] * 15 + [12] * 5), ('Бондар А. А.', [10] * 15 + [90] * 5),
                               ('Гнатюк Б. Б.', [3] * 25)])
         self.assertEqual(p['suddia']['mediana'], 10.0)
         self.assertEqual((p['misce'], p['misce_rivnykh']), (1, 2))          # однакова медіана — однакове місце
@@ -328,7 +328,7 @@ class Zatrymka19_20(unittest.TestCase):
         self.assertIn('однакове місце', ws.cell(1, 1).value)
 
     def test_dzherela_i_nazva(self):
-        p, tsv = self.zapusk([('Вовк С. В.', [10] * 20), ('Гнатюк Б. Б.', [3] * 25)])
+        p, tsv = self.zapusk([('Вигадько С. В.', [10] * 20), ('Гнатюк Б. Б.', [3] * 25)])
         self.assertEqual(p['dzherela'], {'2025': 'індекс edrsr-indeks (тест)'})
         self.assertIn('надходження', p['pokaznyk'])
         self.assertEqual(p['vylucheno_status0'], 7)

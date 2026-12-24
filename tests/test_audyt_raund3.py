@@ -248,7 +248,7 @@ class Kliuch10(unittest.TestCase):
     def test_tyre_odyn_kliuch_python_i_sql(self):
         import duckdb
         nomery = ['123/1/24-к'] + [f'123/1/24{t}к' for t in self.TYRE] + ['123/1/24 – к', '123/1/24\u00ad-к',
-                                                                           '10/б-711', '2-98-09', '757/28368/24-К']
+                                                                           '10/б-711', '2-98-09', '757/99999/24-К']
         for n in nomery[:-3]:
             self.assertEqual(E.case_key(n), '123/1/24', n)
         self.assertEqual(E.case_key('10/б-711'), '10/б-711')        # цифровий хвіст — частина номера

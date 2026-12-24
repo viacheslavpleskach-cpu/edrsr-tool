@@ -19,7 +19,7 @@ import test_edrsr as T  # noqa: E402
 
 E = T.E
 NE_TI = (b"", b'"text"', b"5", b"[1]", b"null")      # порожній; рядок; число; список; null
-SPR = "757/28368/24-к"
+SPR = "757/99999/24-к"
 BEZ_MEREZHI = dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"), "http://127.0.0.1:9")
 
 
@@ -187,7 +187,7 @@ class OpysIndeksu(T.IndeksTests):
                       b'{"format":1,"tag":"e-1","files":{"a":{"bytes":1}}}'):
             with self.subTest(vmist):
                 (d / "erdr_meta.json").write_bytes(vmist)
-                r = self.ix_r("erdr", "--nomer", "12024000000000994", "--out", "e.tsv", EDRSR_ERDR=str(d))
+                r = self.ix_r("erdr", "--nomer", "12024000000099994", "--out", "e.tsv", EDRSR_ERDR=str(d))
                 self.assertNotEqual(r.returncode, 0)
                 self.assertRegex(r.stderr.strip().splitlines()[-1], "окажчик|покажчика ЄРДР")
 

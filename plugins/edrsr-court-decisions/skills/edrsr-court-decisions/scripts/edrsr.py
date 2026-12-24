@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.9.0 (24.12.2026; повний аудит 23.12.2026, № 2–4, 6, 25): запит, записаний інакше, не дає мовчазного
+Автор: В'ячеслав Плескач. Версія 4.9.1 (24.12.2026; реєстр пропозицій № 363): приклади — з вигаданими ПІБ, номерами
+справ і doc_id; логіка не змінилася. Версія 4.9.0 (24.12.2026; повний аудит 23.12.2026, № 2–4, 6, 25): запит, записаний інакше, не дає мовчазного
 нуля. --case приймає «№ …», «справа № …» і «;» (раніше — 0 документів, код 0, без попередження); номери, за якими за кількома
 справами нічого не знайдено, названо поіменно, для року чотирма цифрами й номера провадження — підказка; --court-name «Верховний
 Суд» — попередження, що під кодом 9901 лише 2017–2018 роки, з кодами чинних судів; переставлені --from і --to повертаються на місце;
@@ -75,8 +76,8 @@ erdr_indeks.py 1.6.0+; роки читаються з union_by_name — стар
 з cause_num. № 9 — erdr без --in: межі «зміни після збору» (vidbytky_vid, звірка вмісту), попередження для релізу без
 відбитків. Версія 4.4.0 (20.12.2026; незалежний аудит ЄДРСР, раунд 1, друга черга, № 7): ПІБ судді
 зіставляються з рівнем — точний, скорочений (повне ПІБ проти ініціалів), неповний (лише прізвище чи частина ініціалів:
-«Вовк С.» на запит «Вовк С. В.»); суперечливі ініціали не збігаються, зокрема «Вовк СА» (ініціали великими без крапок
-раніше читалися як слово й давали збіг з «Вовк С. В.»). meta і nove: неповні збіги — кандидати з попередженням і
+«Вигадько С.» на запит «Вигадько С. В.»); суперечливі ініціали не збігаються, зокрема «Вигадько СА» (ініціали великими без крапок
+раніше читалися як слово й давали збіг з «Вигадько С. В.»). meta і nove: неповні збіги — кандидати з попередженням і
 полем zbig у suddia_zapysy підсумку; nove — контроль тезок, як у meta. zatrymka: у показники судді — лише точні й
 скорочені збіги; групи суддів — запис у групі, лише якщо збігається з кожним її членом (раніше — з першим); за
 неповного збігу чи неоднозначної групи місце в рейтингу не обчислюється (поля identyfikatsiia, nepovni_zapysy_pib).
@@ -170,16 +171,16 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
 Приклади:
   python3 edrsr.py check
   python3 edrsr.py courts --name "Печерський"
-  python3 edrsr.py meta --years 2020-2026 --case "757/28368/24-к" --out sprava.tsv
-  python3 edrsr.py meta --years 2025-2026 --court-name "Печерський районний" --judge "Вовк Сергій Володимирович" \\
-      --kind 2 --form 5 --from 2025-01-01 --to 2026-10-31 --out vovk.tsv
-  python3 edrsr.py doc --id https://reyestr.court.gov.ua/Review/133055529 --out doc.tsv
-  python3 edrsr.py texts --in vovk.tsv --dir texts --keep-rtf
-  python3 edrsr.py grep --in vovk.tsv --dir texts --pattern "скарг\\w* на постанову" --out hits.tsv
+  python3 edrsr.py meta --years 2020-2026 --case "757/99999/24-к" --out sprava.tsv
+  python3 edrsr.py meta --years 2025-2026 --court-name "Печерський районний" --judge "Вигадько Сергій Володимирович" \\
+      --kind 2 --form 5 --from 2025-01-01 --to 2026-10-31 --out suddia.tsv
+  python3 edrsr.py doc --id https://reyestr.court.gov.ua/Review/140000001 --out doc.tsv
+  python3 edrsr.py texts --in suddia.tsv --dir texts --keep-rtf
+  python3 edrsr.py grep --in suddia.tsv --dir texts --pattern "скарг\\w* на постанову" --out hits.tsv
   python3 edrsr.py report --in hits.tsv.docs.tsv --dir texts --xlsx reiestr.xlsx --pdf rishennia.pdf
-  python3 edrsr.py all --years 2025-2026 --case "761/7012/25" --name sprava_761_7012_25
-  python3 edrsr.py zatrymka --years 2025-2026 --court 2606 --judge "Вовк С.В." --from 2025-01-01 --out vovk_zatrymka
-  python3 edrsr.py erdr --in vovk.tsv --dir texts --out erdr.tsv
+  python3 edrsr.py all --years 2025-2026 --case "761/99999/25" --name sprava_761_99999_25
+  python3 edrsr.py zatrymka --years 2025-2026 --court 2606 --judge "Вигадько С.В." --from 2025-01-01 --out suddia_zatrymka
+  python3 edrsr.py erdr --in suddia.tsv --dir texts --out erdr.tsv
   python3 edrsr.py meta --case-file kolehiia.tsv --court 4874 --years 2025-2026 --out kolehiia_rishennia.tsv
 
 Важливо:
@@ -201,7 +202,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.9.0'
+VERSION = '4.9.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -827,7 +828,7 @@ def pidhotuvaty_pib(s):
         return ' '
     bez = re.sub(r'\(([^()]*)\)', duzhky, s)
     if '(' in s and not inshi and len(re.findall(rf'{_L}+', bez)) == 1 and not _PRYMITKA_PIB.search(s):
-        bez = re.sub(r'[()]', ' ', s)               # «Вовк (С. В.)»: ініціали є лише в дужках
+        bez = re.sub(r'[()]', ' ', s)               # «Вигадько (С. В.)»: ініціали є лише в дужках
     bez = _DEFIS_PIB.sub('-', re.sub(r'-?\s*не обирати', ' ', bez))
     slova = [_TSYFRA_INITSIAL.get(t) or re.sub(r"[^\w'-]|_", '', t) for t in re.split(r'[\s.,]+', bez)]
     slova = [t for t in slova if re.search(_L, t)]
@@ -839,7 +840,7 @@ def pidhotuvaty_pib(s):
 
 def jparse(s):
     """ПІБ у будь-якому записі → (множина ключів «прізвище+ініціали», множина повних ПІБ).
-    4.4.0 (аудит № 7): ініціали великими без крапок після прізвища («Вовк СА») — ініціали, а не слово-прізвище.
+    4.4.0 (аудит № 7): ініціали великими без крапок після прізвища («Вигадько СА») — ініціали, а не слово-прізвище.
     4.8.8: нестандартні записи реєстру (pidhotuvaty_pib) і зайва літера після повного ПІБ. До 4.8.8 документи з такими записами
     до вибірки за «Прізвище І. П.» не потрапляли без попередження (подвоєні ініціали — лише «неповний збіг»)."""
     syri, inshi = pidhotuvaty_pib(s)
@@ -859,9 +860,9 @@ def jparse(s):
     elif len(words) == 2 and not inits:         # «Прізвище Ім'я» / «Ім'я Прізвище»
         a, b = words
         keys |= {(a, b[0]), (b, a[0])}
-    elif words:                                 # «Вовк С. В.», «К.М. Недашківська», «Вовк»
+    elif words:                                 # «Вигадько С. В.», «К.М. Недашківська», «Вигадько»
         keys.add((words[0], inits))
-        if len(words) > 1 and len(inits) == 1 and toks[0] == words[0]:      # «Рудовська Інна Анатоліївна с», «Вовк Сергій В.»
+        if len(words) > 1 and len(inits) == 1 and toks[0] == words[0]:      # «Рудовська Інна Анатоліївна с», «Вигадько Сергій В.»
             keys.add((words[0], toks[1][0] + toks[2][0]))
     if words:
         keys |= {(x, i) for x in inshi for p, i in list(keys) if p == words[0]}
@@ -875,8 +876,8 @@ NAZVY_RIVNIV = {'tochnyi': 'точний', 'skorochenyi': 'скорочений'
 
 def judge_riven(query, value):
     """4.4.0 (аудит № 7): рівень збігу ПІБ — 'tochnyi' (ті самі ініціали чи те саме повне ПІБ), 'skorochenyi'
-    (повне ПІБ проти ініціалів, без суперечності), 'nepovnyi' (лише прізвище чи частина ініціалів: «Вовк С.» —
-    «Вовк С. В.») або None (інше прізвище, суперечливі ініціали чи інше повне ПІБ)."""
+    (повне ПІБ проти ініціалів, без суперечності), 'nepovnyi' (лише прізвище чи частина ініціалів: «Вигадько С.» —
+    «Вигадько С. В.») або None (інше прізвище, суперечливі ініціали чи інше повне ПІБ)."""
     qk, qf = jparse(query)
     vk, vf = jparse(value)
     if qf and vf:
@@ -889,7 +890,7 @@ def judge_riven(query, value):
             if qi and vi and qi == vi:
                 r = 'skorochenyi' if bool(qf) != bool(vf) or (len(qi) == 1 and (qf or vf)) else 'tochnyi'
                 if len(qi) == 1 and not (qf or vf):
-                    r = 'nepovnyi'                  # лише ім'я без по батькові з обох боків — «Вовк С.»
+                    r = 'nepovnyi'                  # лише ім'я без по батькові з обох боків — «Вигадько С.»
             elif qi and vi and (vi.startswith(qi) or qi.startswith(vi)):
                 r = 'nepovnyi'
             elif not qi or not vi:
@@ -946,7 +947,7 @@ def bez_zbihu_pib(zapyt, zapysy):
 def hrupuvaty_pib(zapysy):
     """Групи записів ПІБ: запис входить у групу, лише якщо збігається з КОЖНИМ її членом точно чи скорочено
     (4.4.0, аудит № 7: раніше в zatrymka — лише з першим записом групи і будь-якого рівня). Записи, що з групою
-    збігаються лише неповно («Вовк С.» до «Вовк С. В.»), — окремою групою з позначкою neodnoznachno."""
+    збігаються лише неповно («Вигадько С.» до «Вигадько С. В.»), — окремою групою з позначкою neodnoznachno."""
     hrupy = []
     for v in zapysy:
         g = next((g for g in hrupy if all(judge_riven(x, v) in SYLNI_PIB for x in g['zapysy'])), None)
@@ -961,7 +962,7 @@ def hrupuvaty_pib(zapysy):
 
 
 # ---------------------------------------------------------------- справи
-# Ключ справи: без пробілів і регістру, без кінцевого ЛІТЕРНОГО суфікса («757/28368/24-к» → «757/28368/24»).
+# Ключ справи: без пробілів і регістру, без кінцевого ЛІТЕРНОГО суфікса («757/99999/24-к» → «757/99999/24»).
 # Цифровий хвіст — частина номера («10/б-711», «2-98-09»); до 3.2 він відкидався, і до вибірки потрапляли чужі справи.
 # 3.11: прибираються ВСІ пробільні символи (зокрема нерозривний пробіл U+00A0, вузькі пробіли, BOM) — однаково в SQL
 # і Python. До 3.11 SQL прибирав лише звичайний пробіл, і номери з NBSP (211 на 18,5 млн, 2021–2026) не знаходились.
@@ -1076,7 +1077,7 @@ def inshe_napysannia(rows, cs):
 
 def years_from_case(cases):
     """3.11: роки надходження для --case без --years — від найранішого року в номерах справ до поточного.
-    Рік — дві цифри після останньої «/» («757/28368/24-к» → 2024). Номер без року → None."""
+    Рік — дві цифри після останньої «/» («757/99999/24-к» → 2024). Номер без року → None."""
     ys = []
     for c in cases:
         m = re.search(r'/(\d{2})(?:\s*-\s*[^/0-9]{1,4})?\s*$', c.strip().translate(_TYRE_TR))   # 4.5.0: будь-яке тире
@@ -3991,7 +3992,7 @@ def main():
         p.add_argument('--years', help='роки НАДХОДЖЕННЯ: 2023-2026 або 2025 (з --case можна не задавати — від року в номері справи)')
         p.add_argument('--court', help='код(и) суду ЄДРСР через кому, напр. 2606')
         p.add_argument('--court-name', help="назва суду або її частини (кілька судів — через ';')")
-        p.add_argument('--judge', help="ПІБ у будь-якому записі: «Вовк С. В.», «Вовк Сергій Володимирович»; кілька — через ';'")
+        p.add_argument('--judge', help="ПІБ у будь-якому записі: «Вигадько С. В.», «Вигадько Сергій Володимирович»; кілька — через ';'")
         p.add_argument('--judge-like', help='частина рядка judge (ILIKE)')
         p.add_argument('--kind', help='justice_kind через кому: 1 цив., 2 крим., 3 госп., 4 адм., 5 адмінправопорушення')
         p.add_argument('--form', help='judgment_code через кому: 1 вирок, 2 постанова, 3 рішення, 4 наказ, 5 ухвала, 6 окрема ухвала, 7 додаткове, 10 окрема думка')

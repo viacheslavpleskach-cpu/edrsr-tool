@@ -166,15 +166,15 @@ class Vyb(T.Base):
     def test_pidkazka_za_nulia_489(self):
         """За ПІБ нічого немає, а схоже прізвище в суді є — воно в попередженні, зокрема коли інший суддя запиту знайшовся."""
         ye = lambda: [u for u in self.m.UVAGA if "не знайдено жодного запису ПІБ" in u]
-        self.assertEqual(self.meta("--court", "2606", "--judge", "Вовк Б. Б."), [])
-        self.assertEqual(ye(), ["за --judge «Вовк Б. Б.» не знайдено жодного запису ПІБ, але за рештою умов є схожі прізвища: «Вовк С.», «Вовк С. А.», «Вовк С. В.». Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»"])
-        self.assertEqual(self.meta("--judge", "Іванов І. І.; Вовк Б. Б."), [125000001])
-        self.assertEqual((len(ye()), "«Вовк Б. Б.»" in ye()[0]), (1, True))
-        for q in ("Вовк С. В.", "Немає", "Вовк Б. Б.; Вовк С. А."):
+        self.assertEqual(self.meta("--court", "2606", "--judge", "Вигадько Б. Б."), [])
+        self.assertEqual(ye(), ["за --judge «Вигадько Б. Б.» не знайдено жодного запису ПІБ, але за рештою умов є схожі прізвища: «Вигадько С.», «Вигадько С. А.», «Вигадько С. В.». Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»"])
+        self.assertEqual(self.meta("--judge", "Іванов І. І.; Вигадько Б. Б."), [125000001])
+        self.assertEqual((len(ye()), "«Вигадько Б. Б.»" in ye()[0]), (1, True))
+        for q in ("Вигадько С. В.", "Немає", "Вигадько Б. Б.; Вигадько С. А."):
             self.meta("--court", "2606", "--judge", q)
-            self.assertEqual(len(ye()), q.startswith("Вовк Б."), q)
-        _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", "Вовк Б. Б.")
-        self.assertIn("є схожі прізвища: «Вовк С.», «Вовк С. В.»", str(kod))
+            self.assertEqual(len(ye()), q.startswith("Вигадько Б."), q)
+        _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", "Вигадько Б. Б.")
+        self.assertIn("є схожі прізвища: «Вигадько С.», «Вигадько С. В.»", str(kod))
 
     def test_prefiksy_pislia_onovlennia(self):
         """Файл префіксів, старіший за архів року, обчислюється знову."""
@@ -510,7 +510,7 @@ class Zvit(Teka):
         from openpyxl import load_workbook
         m = modul()
         r, t = dani_tekstiv()
-        dod = dict(court_name="Суд 1", court_code="1", judge="Вовк С. В.", justice_kind_name="Кримінальне", category_name="Інше", hits="2", snippet="фр")
+        dod = dict(court_name="Суд 1", court_code="1", judge="Вигадько С. В.", justice_kind_name="Кримінальне", category_name="Інше", hits="2", snippet="фр")
         r = [dict(x, **dod) for x in r]
         r[1].update(cause_num="1/1/24", adjudication_date="2024-04-01", receipt_date="", court_name="", judge="Іванов І. І.", web_url="https://reyestr.court.gov.ua/?reg_numb=2")
         r[2].update(web_url="", adjudication_date="2024-04-20", hits="1")
@@ -523,7 +523,7 @@ class Zvit(Teka):
         ws = wb["Реєстр"]
         sh = [c.value for c in ws[1]]
         z = [dict(zip(sh, (c.value for c in x))) for x in ws.iter_rows(min_row=2)]
-        self.assertEqual(z[0], {"№": 1, "Дата ухвалення": d("2024-05-01"), "Дата надходження": d("2024-05-02"), "Днів від ухвалення до надходження": 1, "Дата оприлюднення": d("2024-05-03"), "Суд": "Суд 1", "Суддя-доповідач": "Вовк С. В.", "Форма": "Ухвала",
+        self.assertEqual(z[0], {"№": 1, "Дата ухвалення": d("2024-05-01"), "Дата надходження": d("2024-05-02"), "Днів від ухвалення до надходження": 1, "Дата оприлюднення": d("2024-05-03"), "Суд": "Суд 1", "Суддя-доповідач": "Вигадько С. В.", "Форма": "Ухвала",
                                 "Вид судочинства": "Кримінальне", "Категорія": "Інше", "Номер справи": "1/1/24", "Посилання": "відкрити", "Статус": "1", "doc_id": "1", "Текст": "є", "Публікація": "повна", "Придатний для аналізу мотивів": "так", "Імовірний повний текст (звірити)": None, "Збігів": "2", "Фрагмент": "фр"})
         self.assertEqual([(x["№"], x["Посилання"], x["Днів від ухвалення до надходження"], (x["Текст"] or "")[:20], x["Публікація"], x["Придатний для аналізу мотивів"]) for x in z[1:]],
                          [(2, "пошук на сайті", None, "є", "скорочена (вступна й резолютивна частини)", "ні"), (3, "текст (od.reyestr)", 12, "HTML замість RTF, ли", "не встановлено", "ні"), (4, None, 1, "немає (не завантажен", None, "ні (тексту немає)")])
@@ -532,7 +532,7 @@ class Zvit(Teka):
         self.assertEqual({ws.cell(2, sh.index(x) + 1).number_format for x in ("Дата ухвалення", "Дата надходження", "Дата оприлюднення")}, {"DD.MM.YYYY"})
         sp = [[c.value for c in x] for x in wb["Справи"].iter_rows()]
         self.assertEqual(sp[0], ["Номер справи", "Документів", "Перша дата ухвалення", "Остання дата ухвалення", "Суди (за першою появою)", "Судді-доповідачі", "Найбільше днів від ухвалення до надходження", "Написання номера в реєстрі"])
-        self.assertEqual(sp[1:], [["1/1/24", 3, d("2024-04-01"), d("2024-05-01"), "1 → Суд 1", "Іванов І. І.; Вовк С. В.", 1, "1/1/24; 1/1/24-к"], ["3/1/24", 1, d("2024-04-20"), d("2024-04-20"), "Суд 1", "Вовк С. В.", 12, "3/1/24"]])
+        self.assertEqual(sp[1:], [["1/1/24", 3, d("2024-04-01"), d("2024-05-01"), "1 → Суд 1", "Іванов І. І.; Вигадько С. В.", 1, "1/1/24; 1/1/24-к"], ["3/1/24", 1, d("2024-04-20"), d("2024-04-20"), "Суд 1", "Вигадько С. В.", 12, "3/1/24"]])
         self.assertEqual({wb["Справи"].cell(2, c).number_format for c in (3, 4)}, {"DD.MM.YYYY"})
         self.assertEqual([c.value for c in wb["Джерела"][1]], ["2024", "ДСА"])
         zap = dict(publikatsiia="skorochena", prydatnist_motyvy="ni", kandydat="77")
@@ -620,17 +620,17 @@ class Zatrymka(T.Base):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        dni = [("Вовк С. В.", "1", "3", "05", d) for d in (1, 2, 11)] + [("Вовк С. В.", "2", "5", "06", 4)] + [("Іванов І. І.", "1", "3", "05", d) for d in (5, 7)] + [("Коваль К. К.", "1", "3", "05", 3), ("Коваль К. К.", "1", "3", "05", 3), ("Мороз М. М.", "1", "3", "05", 90)]
+        dni = [("Вигадько С. В.", "1", "3", "05", d) for d in (1, 2, 11)] + [("Вигадько С. В.", "2", "5", "06", 4)] + [("Іванов І. І.", "1", "3", "05", d) for d in (5, 7)] + [("Коваль К. К.", "1", "3", "05", 3), ("Коваль К. К.", "1", "3", "05", 3), ("Мороз М. М.", "1", "3", "05", 90)]
         dani = [V.dok(120001000 + i, judge=s, justice_kind=v, judgment_code=f, cause_num=f"1/{i}/24", adjudication_date=f"2024-{mis}-01 00:00:00+03", receipt_date=(E.__dict__["_dt"] if "_dt" in E.__dict__ else __import__("datetime")).date(2024, int(mis), 1).__add__(__import__("datetime").timedelta(days=d)).isoformat() + " 00:00:00+03", date_publ="2024-09-01 00:00:00+03")
                 for i, (s, v, f, mis, d) in enumerate(dni)]
-        dani.append(V.dok(120001099, judge="Вовк С. В.", cause_num="1/99/24", adjudication_date="2024-05-10 00:00:00+03", receipt_date="2024-05-01 00:00:00+03"))
-        dani.append(V.dok(120001098, judge="Вовк С. В.", cause_num="1/98/24", status="0"))
+        dani.append(V.dok(120001099, judge="Вигадько С. В.", cause_num="1/99/24", adjudication_date="2024-05-10 00:00:00+03", receipt_date="2024-05-01 00:00:00+03"))
+        dani.append(V.dok(120001098, judge="Вигадько С. В.", cause_num="1/98/24", status="0"))
         cls.local = tempfile.mkdtemp(dir=cls.tmp)
         with mock.patch.dict(T.DICTS, V.DOVIDNYKY):
             T.make_zip(os.path.join(cls.local, "edrsr_data_2024.zip"), 2024, rows=dani)
         cls.cache += "_z"
 
-    def z(self, suddia="Вовк С. В.", min_dok=1, *dod):
+    def z(self, suddia="Вигадько С. В.", min_dok=1, *dod):
         from openpyxl import load_workbook
         _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", suddia, "--min-dok", str(min_dok), "--porih", "4", *dod)
         self.assertIsNone(kod)
@@ -647,20 +647,20 @@ class Zatrymka(T.Base):
         self.assertEqual(x["Підсумок"][2:7], [[n, *(st[s][k] for s in ("suddia", "inshi", "sud"))] for n, k in zip(("Документів", "Медіана, днів", "90-й перцентиль, днів", "Максимум, днів", "Частка понад 4 дн., %"), kl)])
         z = {r[0]: r[1] for r in x["Підсумок"] if r[0]}
         self.assertEqual((z["Місце за медіаною серед суддів суду"], z["Період ухвалення"], z["Межа даних (найпізніше надходження)"], z["Суддя (записи ПІБ)"]), (
-            "3 з 4 (однакова медіана ще в 1 суддів — однакове місце)", "2024-05-01 – 2024-06-01", "2024-07-30", "Вовк С. В."))
-        self.assertEqual([r[:2] + r[3:] for r in x["Судді суду"][1:]], [[1, "Мороз М. М.", *(E._stat([90], 4)[k] for k in kl)], [2, "Іванов І. І.", *(E._stat([5, 7], 4)[k] for k in kl)], [3, "Вовк С. В.", *(st["suddia"][k] for k in kl)], [3, "Коваль К. К.", *(E._stat([3, 3], 4)[k] for k in kl)]])
+            "3 з 4 (однакова медіана ще в 1 суддів — однакове місце)", "2024-05-01 – 2024-06-01", "2024-07-30", "Вигадько С. В."))
+        self.assertEqual([r[:2] + r[3:] for r in x["Судді суду"][1:]], [[1, "Мороз М. М.", *(E._stat([90], 4)[k] for k in kl)], [2, "Іванов І. І.", *(E._stat([5, 7], 4)[k] for k in kl)], [3, "Вигадько С. В.", *(st["suddia"][k] for k in kl)], [3, "Коваль К. К.", *(E._stat([3, 3], 4)[k] for k in kl)]])
         s = E._stat([1, 2, 11], 4)
         i = E._stat([3, 3, 5, 7, 90], 4)
         nep = "неповний: пізні надходження ще можуть бути невідомі"
         self.assertEqual(x["Помісячно"][1:], [["2024-05", 3, s["mediana"], s["p90"], 5, i["mediana"], i["p90"], "так"], ["2024-06", 1, 4, 4, 0, None, None, "так" if 30 >= st["sud"]["p90"] else nep]])
         self.assertEqual(x["За видом і формою"][1:], [["Кримінальне", "Ухвала", 1, 4, 4, 0, None, None], ["Цивільне", "Рішення", 3, s["mediana"], s["p90"], 5, i["mediana"], i["p90"]]])
-        self.assertEqual(x["Топ документів"][1], [11, "1/2/24", dt.datetime(2024, 5, 1), dt.datetime(2024, 5, 12), dt.datetime(2024, 9, 1), "Рішення", "Цивільне", "Вовк С. В.", "https://reyestr.court.gov.ua/Review/120001002"])
+        self.assertEqual(x["Топ документів"][1], [11, "1/2/24", dt.datetime(2024, 5, 1), dt.datetime(2024, 5, 12), dt.datetime(2024, 9, 1), "Рішення", "Цивільне", "Вигадько С. В.", "https://reyestr.court.gov.ua/Review/120001002"])
         self.assertEqual((x["Джерела"][1][0], [r[1] for r in x["Джерела"] if r[0] == "Попередження"] == [u for u in m.UVAGA]), ("2024", True))
         self.assertEqual((p["misce"], p["misce_rivnykh"], p["suddiv"], p["bez_mistsia"], p["vyklucheno_bez_daty"], p["vylucheno_status0"], p["identyfikatsiia"], list(p["dzherela"])), (3, 2, 4, "", 1, 1, "однозначна", ["2024"]))
         self.assertTrue(any("1 документів без дати або з датою надходження раніше ухвалення" in u for u in m.UVAGA))
         t = tsv(Path(self.work, "v.tsv"))
         self.assertEqual([(r["dniv_vid_ukhvalennia_do_nadkhodzhennia"], r["doc_id"]) for r in t], [("11", "120001002"), ("4", "120001003"), ("2", "120001001"), ("1", "120001000")])
-        self.assertEqual({k: t[0][k] for k in t[0] if k != "dniv_vid_ukhvalennia_do_nadkhodzhennia"}, dict(doc_id="120001002", cause_num="1/2/24", adjudication_date="2024-05-01", receipt_date="2024-05-12", date_publ="2024-09-01", judge="Вовк С. В.", court_name="Печерський районний суд міста Києва",
+        self.assertEqual({k: t[0][k] for k in t[0] if k != "dniv_vid_ukhvalennia_do_nadkhodzhennia"}, dict(doc_id="120001002", cause_num="1/2/24", adjudication_date="2024-05-01", receipt_date="2024-05-12", date_publ="2024-09-01", judge="Вигадько С. В.", court_name="Печерський районний суд міста Києва",
                                                                                               judgment_form="Рішення", justice_kind_name="Цивільне", web_url="https://reyestr.court.gov.ua/Review/120001002"))
 
     def test_bez_mistsia(self):

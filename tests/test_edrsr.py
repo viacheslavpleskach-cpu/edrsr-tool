@@ -15,20 +15,20 @@ COLS = ['doc_id', 'court_code', 'judgment_code', 'justice_kind', 'category_code'
         'receipt_date', 'judge', 'doc_url', 'status', 'date_publ']
 DOCS = {
     2024: [
-        ['120000001', '2606', '5', '2', '100', '757/28368/24-к', '2024-07-05 00:00:00+03', '2024-07-10 00:00:00+03',
+        ['120000001', '2606', '5', '2', '100', '757/99999/24-к', '2024-07-05 00:00:00+03', '2024-07-10 00:00:00+03',
          'Головко Ю. Г.', 'https://od.reyestr.court.gov.ua/files/1.rtf', '1', '2024-07-11 00:00:00+03'],
-        ['120000002', '2606', '5', '2', '100', '757/28368/24-к', '2024-07-12 00:00:00+03', '2024-08-29 00:00:00+03',
-         'Гридасова А. М.', 'https://od.reyestr.court.gov.ua/files/2.rtf', '0', '2024-08-30 00:00:00+03'],
+        ['120000002', '2606', '5', '2', '100', '757/99999/24-к', '2024-07-12 00:00:00+03', '2024-08-29 00:00:00+03',
+         'Гречана А. М.', 'https://od.reyestr.court.gov.ua/files/2.rtf', '0', '2024-08-30 00:00:00+03'],
         ['120000003', '2606', '5', '2', '100', '280/8549/24 ', '2024-07-12 00:00:00+03', '2024-07-13 00:00:00+03',
-         'Вовк С. В.', 'https://od.reyestr.court.gov.ua/files/3.rtf', '1', '2024-07-14 00:00:00+03'],
-        ['120000004', '4824', '5', '2', '100', '757/28368/24', '2024-11-26 00:00:00+03', '2024-11-29 00:00:00+03',
+         'Вигадько С. В.', 'https://od.reyestr.court.gov.ua/files/3.rtf', '1', '2024-07-14 00:00:00+03'],
+        ['120000004', '4824', '5', '2', '100', '757/99999/24', '2024-11-26 00:00:00+03', '2024-11-29 00:00:00+03',
          'Дрига Андрій Миколайович', 'https://od.reyestr.court.gov.ua/files/4.rtf', '1', '2024-11-30 00:00:00+03'],
     ],
     2025: [
-        ['125000001', '2606', '5', '2', '100', '757/28368/24-к', '2025-05-29 00:00:00+03', '2026-02-06 00:00:00+03',
-         'Гридасова А. М.', 'https://od.reyestr.court.gov.ua/files/5.rtf', '1', '2026-02-07 00:00:00+03'],
+        ['125000001', '2606', '5', '2', '100', '757/99999/24-к', '2025-05-29 00:00:00+03', '2026-02-06 00:00:00+03',
+         'Гречана А. М.', 'https://od.reyestr.court.gov.ua/files/5.rtf', '1', '2026-02-07 00:00:00+03'],
         ['125000002', '2606', '5', '2', '100', '10/б-711', '2025-01-10 00:00:00+03', '2025-01-11 00:00:00+03',
-         'Вовк Сергій Володимирович', 'https://od.reyestr.court.gov.ua/files/6.rtf', '1', '2025-01-12 00:00:00+03'],
+         'Вигадько Сергій Володимирович', 'https://od.reyestr.court.gov.ua/files/6.rtf', '1', '2025-01-12 00:00:00+03'],
     ],
 }
 DICTS = {
@@ -85,8 +85,8 @@ class Base(unittest.TestCase):
 
 
 class KeyTests(unittest.TestCase):
-    CASES = ['757/28368/24-к', '757/28368/24', ' 757 / 28368 / 24-К ', '280/8549/21 ', '280/8549/21 ',
-             '﻿280/8549/21', '10/б-711', '10/б-743', '2-98-09', '640/22256/21-а', 'a\tb c', '757/28368/24-ц ']
+    CASES = ['757/99999/24-к', '757/99999/24', ' 757 / 99999 / 24-К ', '280/8549/21 ', '280/8549/21 ',
+             '﻿280/8549/21', '10/б-711', '10/б-743', '2-98-09', '640/22256/21-а', 'a\tb c', '757/99999/24-ц ']
 
     def test_python_sql_same(self):
         import duckdb
@@ -98,7 +98,7 @@ class KeyTests(unittest.TestCase):
             self.assertEqual(got[x], E.case_key(x), repr(x))
 
     def test_values(self):
-        self.assertEqual(E.case_key('757/28368/24-к'), '757/28368/24')
+        self.assertEqual(E.case_key('757/99999/24-к'), '757/99999/24')
         self.assertEqual(E.case_key('280/8549/21 '), '280/8549/21')
         self.assertNotEqual(E.case_key('10/б-711'), E.case_key('10/б-743'))   # цифровий хвіст — частина номера
 
@@ -107,12 +107,12 @@ class KeyTests(unittest.TestCase):
         keys = E.case_keys('990SCGC/20/24')
         self.assertIn(E.case_key('990S\u0421G\u0421/20/24'), keys)
         self.assertEqual(len(keys), 4)
-        self.assertEqual(E.case_keys('757/28368/24-к'), ['757/28368/24'])
+        self.assertEqual(E.case_keys('757/99999/24-к'), ['757/99999/24'])
         self.assertLessEqual(len(E.case_keys('АКМОЕСТАВХРКМ/1/22')), 3)    # понад 64 варіанти — лише три
 
     def test_years_from_case(self):
         y = E.this_year()
-        self.assertEqual(E.years_from_case(['757/28368/24-к']), list(range(2024, y + 1)))
+        self.assertEqual(E.years_from_case(['757/99999/24-к']), list(range(2024, y + 1)))
         self.assertEqual(E.years_from_case(['757/1/25', '640/2/21']), list(range(2021, y + 1)))
         self.assertEqual(E.years_from_case(['757/%/26-к'])[0], 2026)
         self.assertIsNone(E.years_from_case(['10/2456']))
@@ -121,9 +121,9 @@ class KeyTests(unittest.TestCase):
 
 class ErdrTests(unittest.TestCase):
     def test_nomery(self):
-        t = ('у кримінальному провадженні № 12024000000000994, внесеному до ЄРДР 01.02.2024, та № 42022 0000 0000 0012; '
+        t = ('у кримінальному провадженні № 12024000000099994, внесеному до ЄРДР 01.02.2024, та № 42022 0000 0000 0012; '
              'телефон 380671234567890; провадження № 1202500000000565')
-        self.assertEqual(E.erdr_nomery(t), ['12024000000000994', '42022000000000012'])
+        self.assertEqual(E.erdr_nomery(t), ['12024000000099994', '42022000000000012'])
         self.assertEqual(E.OPYSKA_RE.findall(t)[-1], '1202500000000565')
 
     def test_cmd(self):
@@ -135,7 +135,7 @@ class ErdrTests(unittest.TestCase):
                 f.write(tsv([cols] + [r + ['Суд', 'Суддя', 'Ухвала', 'u'] for r in rows]))
             # 4.5.0 (аудит № 12): тексти — з маніфестом (як після texts)
             E.zberehty_teksty(os.path.join(d, 't'), [({'doc_id': i}, t) for i, t in (
-                ('1', 'провадження № 12024000000000994'), ('2', 'ЄРДР № 12024000000000994'),
+                ('1', 'провадження № 12024000000099994'), ('2', 'ЄРДР № 12024000000099994'),
                 ('3', 'кримінального провадження № 420120000000000016'))])
             r = subprocess.run([sys.executable, '-I', SCRIPT, 'erdr', '--in', 'v.tsv', '--dir', 't', '--out', 'e.tsv'],
                                cwd=d, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
@@ -175,7 +175,7 @@ class Erdr415Tests(unittest.TestCase):
             with open(os.path.join(d, 'v.tsv'), 'w', encoding='utf-8') as f:
                 f.write(tsv([cols] + [r + ['Суд', 'Суддя', 'Ухвала', 'u'] for r in rows]))
             os.makedirs(os.path.join(d, 't'))
-            teksty = {'1': 'провадження № 12024000000001589', '2': 'ЄРДР № 12024000000001589',
+            teksty = {'1': 'провадження № 12024000000099999', '2': 'ЄРДР № 12024000000099999',
                       '3': 'провадження № 42023000000000249; у провадженні № 423023000000000249 (описка)'}
             teksty.update({str(10 + i): f'провадження № {masovyi}' for i in range(E.MASOVYI + 1)})
             E.zberehty_teksty(os.path.join(d, 't'), [({'doc_id': i}, t) for i, t in teksty.items()])   # 4.5.0: з маніфестом
@@ -189,8 +189,8 @@ class Erdr415Tests(unittest.TestCase):
 
             e = zapusk()
             po = {x['erdr']: x for x in e}
-            self.assertEqual(po['12024000000001589']['sprav'], '1')          # дві форми номера — одна справа
-            self.assertEqual(po['12024000000001589']['masovyi'], '0')
+            self.assertEqual(po['12024000000099999']['sprav'], '1')          # дві форми номера — одна справа
+            self.assertEqual(po['12024000000099999']['masovyi'], '0')
             self.assertEqual(po[masovyi]['sprav'], str(E.MASOVYI + 1))
             self.assertEqual(po[masovyi]['masovyi'], '1')
             self.assertEqual(e[-1]['erdr'], masovyi)                           # масовий — після решти
@@ -221,7 +221,7 @@ class Fix411Tests(unittest.TestCase):
 
     def test_doc_ids(self):
         self.assertEqual(E.doc_ids('https://reyestr.court.gov.ua/Review/22400000-190h9jwst9, 4504, '
-                                   'https://reyestr.court.gov.ua/Review/133055529'), {'22400000', '4504', '133055529'})
+                                   'https://reyestr.court.gov.ua/Review/140000001'), {'22400000', '4504', '140000001'})
 
     def test_davni_web_url(self):
         d = tempfile.mkdtemp(prefix='web_')
@@ -249,14 +249,14 @@ class DocYearTests(unittest.TestCase):
 
 class JudgeTests(unittest.TestCase):
     def test_match(self):
-        self.assertTrue(E.judge_match('Вовк С. В.', 'Вовк Сергій Володимирович'))
-        self.assertTrue(E.judge_match('Вовк Сергій Володимирович', 'С.В. Вовк'))
-        self.assertFalse(E.judge_match('Вовк С. В.', 'Вовк О. В.'))
+        self.assertTrue(E.judge_match('Вигадько С. В.', 'Вигадько Сергій Володимирович'))
+        self.assertTrue(E.judge_match('Вигадько Сергій Володимирович', 'С.В. Вигадько'))
+        self.assertFalse(E.judge_match('Вигадько С. В.', 'Вигадько О. В.'))
 
 
 class CliTests(Base):
     def test_meta_case_without_years(self):
-        r = self.run_cli('meta', '--case', '757/28368/24-к', '--out', 'k1.tsv')
+        r = self.run_cli('meta', '--case', '757/99999/24-к', '--out', 'k1.tsv')
         rows = self.read('k1.tsv')
         self.assertEqual(sorted(x['doc_id'] for x in rows), ['120000001', '120000004', '125000001'])
         self.assertIn('Роки надходження за номером справи', r.stderr)
@@ -268,7 +268,7 @@ class CliTests(Base):
         self.assertIn('date_publ', rows[0])
 
     def test_include_removed(self):
-        self.run_cli('meta', '--case', '757/28368/24-к', '--include-removed', '--out', 'k1r.tsv')
+        self.run_cli('meta', '--case', '757/99999/24-к', '--include-removed', '--out', 'k1r.tsv')
         self.assertEqual(len(self.read('k1r.tsv')), 4)
 
     def test_nbsp_case_found(self):
@@ -281,7 +281,7 @@ class CliTests(Base):
         self.assertIn('--years', r.stderr)
 
     def test_judge(self):
-        self.run_cli('meta', '--years', '2024-2025', '--court', '2606', '--judge', 'Вовк С. В.', '--out', 'j.tsv')
+        self.run_cli('meta', '--years', '2024-2025', '--court', '2606', '--judge', 'Вигадько С. В.', '--out', 'j.tsv')
         self.assertEqual(sorted(x['doc_id'] for x in self.read('j.tsv')), ['120000003', '125000002'])
 
     def test_doc_with_years(self):
@@ -290,29 +290,29 @@ class CliTests(Base):
 
     def test_case_file(self):
         with open(os.path.join(self.work, 'spr.tsv'), 'w', encoding='utf-8') as f:
-            f.write('court_code\tcase_number\n4874\t757/28368/24-к\n4874\t10/б-711\n4874\t757/28368/24-к\n')
+            f.write('court_code\tcase_number\n4874\t757/99999/24-к\n4874\t10/б-711\n4874\t757/99999/24-к\n')
         r = self.run_cli('meta', '--years', '2024-2025', '--case-file', 'spr.tsv', '--court', '2606', '--out', 'cf.tsv')
         self.assertIn('Номерів справ з файла spr.tsv: 2', r.stderr)
         rows = self.read('cf.tsv')
         self.assertIn('10/б-711', {x['cause_num'] for x in rows})
         self.assertNotIn('4824', {x['court_code'] for x in rows})
-        self.assertEqual(E.spravy_z_failu(os.path.join(self.work, 'spr.tsv')), ['757/28368/24-к', '10/б-711'])
+        self.assertEqual(E.spravy_z_failu(os.path.join(self.work, 'spr.tsv')), ['757/99999/24-к', '10/б-711'])
 
     def test_zatrymka(self):
-        r = self.run_cli('zatrymka', '--years', '2024-2025', '--court', '2606', '--judge', 'Вовк С.В.', '--min-dok', '1',
+        r = self.run_cli('zatrymka', '--years', '2024-2025', '--court', '2606', '--judge', 'Вигадько С.В.', '--min-dok', '1',
                          '--out', 'z')
         with open(os.path.join(self.work, 'z.tsv.pidsumok.json'), encoding='utf-8') as f:
             p = json.load(f)
         self.assertEqual(p['suddia']['dokumentiv'], 2)
         self.assertEqual(p['suddia']['mediana'], 1)
         self.assertGreater(p['inshi']['max'], 200)
-        self.assertEqual(p['misce'], 3)          # Гридасова 253, Головко 5, Вовк 1
+        self.assertEqual(p['misce'], 3)          # Гречана 253, Головко 5, Вигадько 1
         self.assertTrue(os.path.exists(os.path.join(self.work, 'z.xlsx')))
         self.assertIn('не дата складення повного тексту', r.stderr)
 
     def test_report_xlsx(self):
         import datetime as dt, openpyxl
-        self.run_cli('meta', '--case', '757/28368/24-к', '--include-removed', '--out', 'rep.tsv')
+        self.run_cli('meta', '--case', '757/99999/24-к', '--include-removed', '--out', 'rep.tsv')
         env = dict(os.environ, EDRSR_CACHE=self.cache)
         tdir = os.path.join(self.work, 'texts')
         with open(os.path.join(self.work, 'rep.tsv'), encoding='utf-8') as f:     # 4.5.0: текст — з маніфестом
@@ -387,7 +387,7 @@ class IndeksTests(unittest.TestCase):
             rows = [list(r) for r in DOCS.get(y, [])]
             if y == Y:                      # документ, оприлюднений сьогодні (для nove)
                 rows.append(['149999999', '2606', '5', '2', '100', '757/1/26-к', cls.sjogodni + ' 00:00:00+02',
-                             cls.sjogodni + ' 00:00:00+02', 'Вовк С. В.', 'https://od.reyestr.court.gov.ua/files/9.rtf', '1',
+                             cls.sjogodni + ' 00:00:00+02', 'Вигадько С. В.', 'https://od.reyestr.court.gov.ua/files/9.rtf', '1',
                              cls.sjogodni + ' 10:00:00+02'])
             make_zip(os.path.join(cls.local, f'edrsr_data_{y}.zip'), y, rows=rows)
         cls.env = dict(os.environ, EDRSR_CACHE=os.path.join(cls.tmp, 'cache_build'))
@@ -420,7 +420,7 @@ class IndeksTests(unittest.TestCase):
             return list(csv.DictReader(f, delimiter='\t'))
 
     def test_meta_case(self):
-        self.run_ix('meta', '--case', '757/28368/24-к', '--out', 'c.tsv')
+        self.run_ix('meta', '--case', '757/99999/24-к', '--out', 'c.tsv')
         self.assertEqual(sorted(x['doc_id'] for x in self.read('c.tsv')), ['120000001', '120000004', '125000001'])
         with open(os.path.join(self.work, 'c.tsv.dzherela.txt'), encoding='utf-8') as f:
             self.assertIn('індекс edrsr-indeks', f.read())
@@ -504,12 +504,12 @@ class IndeksTests(unittest.TestCase):
     def test_meta_nbsp_and_court(self):
         self.run_ix('meta', '--years', '2024', '--case', '280/8549/24', '--out', 'n.tsv')
         self.assertEqual([x['doc_id'] for x in self.read('n.tsv')], ['120000003'])
-        self.run_ix('meta', '--years', '2024-2025', '--court-name', 'Печерський районний', '--judge', 'Вовк С. В.', '--out', 'j.tsv')
+        self.run_ix('meta', '--years', '2024-2025', '--court-name', 'Печерський районний', '--judge', 'Вигадько С. В.', '--out', 'j.tsv')
         self.assertEqual(sorted(x['doc_id'] for x in self.read('j.tsv')), ['120000003', '125000002'])
 
     def test_doc(self):
         self.run_ix('doc', '--id', '125000002, https://reyestr.court.gov.ua/Review/120000004', '--out', 'd.tsv')
-        self.assertEqual(sorted(x['cause_num'] for x in self.read('d.tsv')), ['10/б-711', '757/28368/24'])
+        self.assertEqual(sorted(x['cause_num'] for x in self.read('d.tsv')), ['10/б-711', '757/99999/24'])
 
     def test_stale_current_part_falls_back(self):
         pub = os.path.join(self.tmp, 'pub')

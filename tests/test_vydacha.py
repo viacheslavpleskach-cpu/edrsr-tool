@@ -345,21 +345,21 @@ class Suddia(unittest.TestCase):
     def test_riven(self):
         t, s, n = "tochnyi", "skorochenyi", "nepovnyi"
         for q, v, ochik in (
-                ("Вовк С. В.", "Вовк С.В.", t), ("С. В. Вовк", "Вовк С. В.", t), ("Вовк СВ", "Вовк С. В.", t), ("Вовк Сергій Володимирович", "Сергій Володимирович Вовк", t), ("Вовк Сергій Володимирович", "Вовк С. В.", s),
-                ("Вовк С. В.", "Сергій Володимирович Вовк", s), ("Вовк", "Вовк С. В.", n), ("Вовк С.", "Вовк С. В.", n), ("Вовк С. В.", "Вовк С.", n), ("Вовк С.", "Вовк С.", n), ("Вовк С. В.", "Вовк", n), ("Вовк Сергій", "Вовк С. В.", n),
-                ("Вовк Сергій", "Вовк С.", n), ("Вовк Сергій", "Сергій Вовк", n), ("Вовк С. В.", "Вовк С. А.", None), ("Вовк С. В.", "Вовк СА", None), ("Вовк С. В.", "Вовченко С. В.", None), ("Вовк Сергій Володимирович", "Вовк Степан Вікторович", None),
-                ("Вовк А.", "Вовк С. В.", None), ("Мар’яна О. П.", "Мар'яна О. П.", t), ("", "Вовк С. В.", None), ("Вовк С. В.", None, None)):
+                ("Вигадько С. В.", "Вигадько С.В.", t), ("С. В. Вигадько", "Вигадько С. В.", t), ("Вигадько СВ", "Вигадько С. В.", t), ("Вигадько Сергій Володимирович", "Сергій Володимирович Вигадько", t), ("Вигадько Сергій Володимирович", "Вигадько С. В.", s),
+                ("Вигадько С. В.", "Сергій Володимирович Вигадько", s), ("Вигадько", "Вигадько С. В.", n), ("Вигадько С.", "Вигадько С. В.", n), ("Вигадько С. В.", "Вигадько С.", n), ("Вигадько С.", "Вигадько С.", n), ("Вигадько С. В.", "Вигадько", n), ("Вигадько Сергій", "Вигадько С. В.", n),
+                ("Вигадько Сергій", "Вигадько С.", n), ("Вигадько Сергій", "Сергій Вигадько", n), ("Вигадько С. В.", "Вигадько С. А.", None), ("Вигадько С. В.", "Вигадько СА", None), ("Вигадько С. В.", "Вовченко С. В.", None), ("Вигадько Сергій Володимирович", "Вигадько Степан Вікторович", None),
+                ("Вигадько А.", "Вигадько С. В.", None), ("Мар’яна О. П.", "Мар'яна О. П.", t), ("", "Вигадько С. В.", None), ("Вигадько С. В.", None, None)):
             with self.subTest(f"{q} | {v}"):
                 self.assertEqual((E.judge_riven(q, v), E.judge_match(q, v)), (ochik, ochik is not None))
 
     def test_kilka_i_hrupy(self):
-        self.assertEqual([E.riven_zapytu(q, "Вовк С. В.") for q in ("Іванов І. І.; Вовк", "Вовк; Вовк С. В.", "Вовк С. В.; Вовк", "Іванов І. І.", "", None)], ["nepovnyi", "tochnyi", "tochnyi", None, None, None])
-        g = E.hrupuvaty_pib(["Вовк С. В.", "Вовк Сергій Володимирович", "Вовк С.", "Вовк Степан Вікторович", "Іванов І. І."])
+        self.assertEqual([E.riven_zapytu(q, "Вигадько С. В.") for q in ("Іванов І. І.; Вигадько", "Вигадько; Вигадько С. В.", "Вигадько С. В.; Вигадько", "Іванов І. І.", "", None)], ["nepovnyi", "tochnyi", "tochnyi", None, None, None])
+        g = E.hrupuvaty_pib(["Вигадько С. В.", "Вигадько Сергій Володимирович", "Вигадько С.", "Вигадько Степан Вікторович", "Іванов І. І."])
         self.assertEqual([(x["zapysy"], x["neodnoznachno"]) for x in g],
-                         [(["Вовк С. В.", "Вовк Сергій Володимирович"], True), (["Вовк С."], True), (["Вовк Степан Вікторович"], True), (["Іванов І. І."], False)])
+                         [(["Вигадько С. В.", "Вигадько Сергій Володимирович"], True), (["Вигадько С."], True), (["Вигадько Степан Вікторович"], True), (["Іванов І. І."], False)])
 
 
-R = ["900", "2606", "5", "2", "100", "757/1/24-к", "2024-05-01 00:00:00+03", "2024-05-02 00:00:00+03", "Вовк С. В.", "https://od.reyestr.court.gov.ua/files/1.rtf", "1", "2024-05-03 00:00:00+03"]
+R = ["900", "2606", "5", "2", "100", "757/1/24-к", "2024-05-01 00:00:00+03", "2024-05-02 00:00:00+03", "Вигадько С. В.", "https://od.reyestr.court.gov.ua/files/1.rtf", "1", "2024-05-03 00:00:00+03"]
 
 
 def dok(i, **k):
@@ -368,9 +368,9 @@ def dok(i, **k):
 
 
 RYADKY = {
-    2024: [dok(900), dok(120000001, court_code="4824", justice_kind="1", judgment_code="3", cause_num="757/1/24-ц", adjudication_date="2024-05-02 00:00:00+03", judge="Вовк Сергій Володимирович"),
-           dok(120000002, category_code="200", cause_num="757/2/24", adjudication_date="2024-05-03 00:00:00+03", judge="Вовк С. А."), dok(120000003, status="0", cause_num="757/3/24-к"), dok(120000004, judge="Вовк С.", cause_num="990S\u0421G\u0421/4/24")],
-    2025: [dok(900, judge="Вовк С. В.", receipt_date="2025-01-02 00:00:00+03"), dok(125000001, court_code="0999", cause_num="757/1/24–к", adjudication_date="2025-05-03 00:00:00+03", judge="Іванов І. І.")],
+    2024: [dok(900), dok(120000001, court_code="4824", justice_kind="1", judgment_code="3", cause_num="757/1/24-ц", adjudication_date="2024-05-02 00:00:00+03", judge="Вигадько Сергій Володимирович"),
+           dok(120000002, category_code="200", cause_num="757/2/24", adjudication_date="2024-05-03 00:00:00+03", judge="Вигадько С. А."), dok(120000003, status="0", cause_num="757/3/24-к"), dok(120000004, judge="Вигадько С.", cause_num="990S\u0421G\u0421/4/24")],
+    2025: [dok(900, judge="Вигадько С. В.", receipt_date="2025-01-02 00:00:00+03"), dok(125000001, court_code="0999", cause_num="757/1/24–к", adjudication_date="2025-05-03 00:00:00+03", judge="Іванов І. І.")],
 }
 
 DOVIDNYKY = {
@@ -415,7 +415,7 @@ class Vybirka(T.Base):
         for argv, ochik in (
                 (("--court", "2606"), [900, d, b]), (("--court", "4824,2606"), [900, d, a, b]), (("--court", "999"), [e]), (("--kind", "1"), [a]), (("--kind", "1, 2", "--court", "4824"), [a]), (("--form", "3"), [a]), (("--cat", "200"), [b]), (("--instance", "2"), [a]),
                 (("--instance", "2,3"), [900, d, a, b]), (("--from", "2024-05-02", "--to", "03.05.2024"), [a, b]), (("--to", "2024-05-01"), [900, d]), (("--from", "2025-05-03"), [e]), (("--case", "757/1/24"), [900, a, e]), (("--case", "757/1/24—к"), [900, a, e]), (("--case", "757/%/24"), [b]), (("--case", "757/%/24,757/1/24"), [900, a, b, e]),
-                (("--case", "990SCGC/4/24"), [d]), (("--judge-like", "вовк с."), [900, d, b]), (("--judge", "Вовк С. В."), [900, d, a]), (("--judge", "Вовк Сергій Володимирович", "--court", "4824"), [a]), (("--judge", "Вовк С. А.; Іванов"), [d, b, e]), (("--judge", "Немає"), []),
+                (("--case", "990SCGC/4/24"), [d]), (("--judge-like", "вигадько с."), [900, d, b]), (("--judge", "Вигадько С. В."), [900, d, a]), (("--judge", "Вигадько Сергій Володимирович", "--court", "4824"), [a]), (("--judge", "Вигадько С. А.; Іванов"), [d, b, e]), (("--judge", "Немає"), []),
                 (("--court-name", "Печерський"), [900, d, b]), (("--court-name", "Київський апеляційний; Печерський"), [900, d, a, b]), (("--include-removed", "--court", "2606"), [900, c, d, b])):
             with self.subTest(argv):
                 self.assertEqual(sorted(self.meta(*argv)), sorted(ochik))
@@ -475,7 +475,7 @@ class Vybirka(T.Base):
         """Рядок вибірки: назви з довідників, найновіша версія документа, адреса давнього документа — пошук за номером."""
         rows, m, _ = self.pusk("meta", "--years", "2024-2025", "--case", "757/1/24")
         self.assertEqual(rows[0], {
-            "doc_id": "900", "cause_num": "757/1/24-к", "adjudication_date": "2024-05-01", "receipt_date": "2025-01-02", "judge": "Вовк С. В.", "court_code": "2606", "court_name": "Печерський районний суд міста Києва", "judgment_code": "5",
+            "doc_id": "900", "cause_num": "757/1/24-к", "adjudication_date": "2024-05-01", "receipt_date": "2025-01-02", "judge": "Вигадько С. В.", "court_code": "2606", "court_name": "Печерський районний суд міста Києва", "judgment_code": "5",
             "judgment_form": "Ухвала", "justice_kind": "2", "justice_kind_name": "Кримінальне", "category_code": "100", "category_name": "Інше", "status": "1", "doc_url": "https://od.reyestr.court.gov.ua/files/900.rtf",
             "web_url": "https://reyestr.court.gov.ua/?reg_numb=900", "archive_year": "2025", "date_publ": "2024-05-03"})
         self.assertEqual(rows[1]["web_url"], "https://reyestr.court.gov.ua/Review/120000001")
@@ -496,15 +496,15 @@ class Vybirka(T.Base):
             self.assertFalse(any("такого коду немає" in u for u in self.m.UVAGA), a)
 
     def test_poperedzhennia_pro_osobu(self):
-        self.meta("--judge", "Вовк")
+        self.meta("--judge", "Вигадько")
         u = "\n".join(self.m.UVAGA)
         self.assertIn("неповний збіг ПІБ (лише прізвище чи частина ініціалів)", u)
         self.assertRegex(u, r"належать щонайменше [23] різним суддям|можливі тезки")
-        self.meta("--judge", "Вовк С. В.")
-        self.assertIn("неповний збіг ПІБ (лише прізвище чи частина ініціалів): Вовк С. — 1. ", "\n".join(self.m.UVAGA))
+        self.meta("--judge", "Вигадько С. В.")
+        self.assertIn("неповний збіг ПІБ (лише прізвище чи частина ініціалів): Вигадько С. — 1. ", "\n".join(self.m.UVAGA))
         z = json.loads(Path(self.work, "v.tsv.pidsumok.json").read_text(encoding="utf-8"))["suddia_zapysy"]
-        self.assertEqual({x["zapys"]: (x["dokumentiv"], x["zbig"]) for x in z}, {"Вовк С. В.": (1, "точний"), "Вовк Сергій Володимирович": (1, "скорочений"), "Вовк С.": (1, "неповний")})
-        self.meta("--court", "2606", "--judge", "Вовк С. А.")
+        self.assertEqual({x["zapys"]: (x["dokumentiv"], x["zbig"]) for x in z}, {"Вигадько С. В.": (1, "точний"), "Вигадько Сергій Володимирович": (1, "скорочений"), "Вигадько С.": (1, "неповний")})
+        self.meta("--court", "2606", "--judge", "Вигадько С. А.")
         self.assertNotIn("можливі тезки", "\n".join(self.m.UVAGA))
 
     def test_vylucheni_i_napysannia(self):
@@ -579,12 +579,12 @@ class Vybirka(T.Base):
         self.assertEqual(E._stat([None, 10, 0, 20, 40, 30], 20), {"dokumentiv": 5, "mediana": 20, "p90": 36.0, "max": 40, "chastka_ponad_porih": 40.0})
         self.assertEqual((E._stat([], 1), E._stat([3, 4], 3)["mediana"], E._stat([7], 7)["p90"]), ({"dokumentiv": 0}, 3.5, 7))
         dani = [dok(120001000 + i, judge=su, justice_kind=v, judgment_code=f, cause_num=f"1/{i}/24", receipt_date=f"2024-05-{1 + d:02d} 00:00:00+03")
-                for i, (su, v, f, d) in enumerate((("Вовк С. В.", "1", "3", 1), ("Вовк С. В.", "1", "3", 2), ("Вовк С. В.", "1", "3", 11), ("Вовк С. В.", "2", "5", 4), ("Іванов І. І.", "1", "3", 5), ("Іванов І. І.", "1", "3", 7)))]
+                for i, (su, v, f, d) in enumerate((("Вигадько С. В.", "1", "3", 1), ("Вигадько С. В.", "1", "3", 2), ("Вигадько С. В.", "1", "3", 11), ("Вигадько С. В.", "2", "5", 4), ("Іванов І. І.", "1", "3", 5), ("Іванов І. І.", "1", "3", 7)))]
         loc = tempfile.mkdtemp(dir=self.tmp)
         with mock.patch.dict(T.DICTS, DOVIDNYKY):
             T.make_zip(os.path.join(loc, "edrsr_data_2024.zip"), 2024, rows=dani)
         with mock.patch.object(type(self), "local", loc), mock.patch.object(type(self), "cache", loc + "_k"):
-            _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", "Вовк С. В.", "--min-dok", "1", "--porih", "4")
+            _, m, kod = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", "Вигадько С. В.", "--min-dok", "1", "--porih", "4")
         self.assertIsNone(kod)
         p = json.loads(next(x for x in Path(self.work).glob("v.tsv*pidsumok.json") if "za_vydom" in x.read_text(encoding="utf-8")).read_text(encoding="utf-8"))
         z = {(x["vyd"], x["forma"]): (x["suddia"], x["inshi"]) for x in p["za_vydom_i_formoiu"]}
@@ -593,7 +593,7 @@ class Vybirka(T.Base):
         self.assertEqual(p["nepovni_misiatsi"], ["2024-05"])
         self.assertTrue(any("для місяців ухвалення 2024-05 пізні надходження" in u for u in m.UVAGA))
         with mock.patch.object(type(self), "local", loc), mock.patch.object(type(self), "cache", loc + "_k"):
-            for suddia, min_dok, misce in (("Вовк С. В.", 1, 2), ("Іванов І. І.", 1, 1), ("Іванов І. І.", 2, 1), ("Іванов І. І.", 3, None)):
+            for suddia, min_dok, misce in (("Вигадько С. В.", 1, 2), ("Іванов І. І.", 1, 1), ("Іванов І. І.", 2, 1), ("Іванов І. І.", 3, None)):
                 _, m, _ = self.pusk("zatrymka", "--years", "2024", "--court", "2606", "--judge", suddia, "--min-dok", str(min_dok))
                 z = [x for x in m.ZHURNAL if "місце судді за медіаною" in x]
                 self.assertEqual([re.search(r"однакове місце\): (\d+)", x)[1] for x in z], [str(misce)] if misce else [])
@@ -643,8 +643,8 @@ class Vydacha(unittest.TestCase):
         con, z = duckdb.connect(), E.time.time()
         ch = {}
         riadky = {
-            "potochna": [(140000001, "2026-12-10", {}), (140000002, "2026-12-14", dict(court_code="4824", justice_kind="1", judgment_code="3", judge="Вовк Сергій Володимирович", cause_num="757/2/26")),
-                         (140000003, "2026-12-15", dict(status="0")), (140000004, "2026-12-15", dict(judge="Вовк С. А.", cause_num="757/4/26")), (140000005, "2026-12-16", dict(judge="Іванов І. І.", cause_num="757/5/26"))],
+            "potochna": [(140000001, "2026-12-10", {}), (140000002, "2026-12-14", dict(court_code="4824", justice_kind="1", judgment_code="3", judge="Вигадько Сергій Володимирович", cause_num="757/2/26")),
+                         (140000003, "2026-12-15", dict(status="0")), (140000004, "2026-12-15", dict(judge="Вигадько С. А.", cause_num="757/4/26")), (140000005, "2026-12-16", dict(judge="Іванов І. І.", cause_num="757/5/26"))],
             "arkhiv": [(120000009, "2026-12-14", dict(cause_num="757/9/24", judge="Іванов І. І."))]}
         for n, roky in (("potochna", [2025, 2026]), ("arkhiv", list(range(2006, 2025)))):
             d = self.t / "ix" / n[0]
@@ -704,19 +704,19 @@ class Vydacha(unittest.TestCase):
         self.ix()
         a = 120000009 - 14 * 10 ** 7
         for argv, ochik in (((), [1, a, 2, 4, 5]), (("--court", "2606"), [1, a, 4, 5]), (("--court", "4824, 2606"), [1, a, 2, 4, 5]), (("--court-name", "Київський апеляційний"), [2]), (("--kind", "1"), [2]), (("--kind", "1, 2"), [1, a, 2, 4, 5]),
-                            (("--form", "3"), [2]), (("--case", "757/2/26"), [2]), (("--case", "757/2/26-ц,757/9/24"), [a, 2]), (("--case", "757/%/26"), [2, 4, 5]), (("--case", "757/%/26,757/9/24"), [a, 2, 4, 5]), (("--judge", "Вовк С. В."), [1, 2]),
+                            (("--form", "3"), [2]), (("--case", "757/2/26"), [2]), (("--case", "757/2/26-ц,757/9/24"), [a, 2]), (("--case", "757/%/26"), [2, 4, 5]), (("--case", "757/%/26,757/9/24"), [a, 2, 4, 5]), (("--judge", "Вигадько С. В."), [1, 2]),
                             (("--judge", "Петренко"), []), (("--include-removed",), [1, a, 2, 3, 4, 5]), (("--vid", "2026-12-14"), [a, 2, 4, 5]), (("--vid", "15.12.2026"), [4, 5]), (("--dniv", "1"), [5]), (("--dniv", "2"), [4, 5])):
             with self.subTest(argv):
                 r, m, p = self.pusk("nove", *(() if "--vid" in argv or "--dniv" in argv else ("--vid", "2026-12-10")), *argv)
                 self.assertEqual(r, ochik)
                 self.assertEqual((p["dokumentiv"], p["pidtverdzheno_do"], p["nastupnyi_vid"]), (len(ochik), "2026-12-16", "2026-12-17"))
-                self.assertEqual(any("вилучено з доступу (status 0)" in u for u in m.UVAGA), argv in ((), ("--court", "2606"), ("--court", "4824, 2606"), ("--kind", "1, 2"), ("--judge", "Вовк С. В."), ("--vid", "2026-12-14"), ("--vid", "15.12.2026"), ("--dniv", "2")))
+                self.assertEqual(any("вилучено з доступу (status 0)" in u for u in m.UVAGA), argv in ((), ("--court", "2606"), ("--court", "4824, 2606"), ("--kind", "1, 2"), ("--judge", "Вигадько С. В."), ("--vid", "2026-12-14"), ("--vid", "15.12.2026"), ("--dniv", "2")))
         self.assertEqual({k: self.rows[0][k] for k in ("court_name", "judgment_form", "date_publ", "archive_year")}, {"court_name": "Печерський районний суд міста Києва", "judgment_form": "Ухвала", "date_publ": "2026-12-15", "archive_year": "2026"})
 
     def test_nove_suddia(self):
         self.ix()
-        _, m, p = self.pusk("nove", "--vid", "2026-12-10", "--judge", "Вовк")
-        self.assertEqual(sorted(x["zapys"] for x in p["suddia_zapysy"]), ["Вовк С. А.", "Вовк С. В.", "Вовк Сергій Володимирович"])
+        _, m, p = self.pusk("nove", "--vid", "2026-12-10", "--judge", "Вигадько")
+        self.assertEqual(sorted(x["zapys"] for x in p["suddia_zapysy"]), ["Вигадько С. А.", "Вигадько С. В.", "Вигадько Сергій Володимирович"])
         u = "\n".join(m.UVAGA)
         self.assertIn("неповний збіг ПІБ", u)
         self.assertIn("належать щонайменше двом різним особам", u)
@@ -963,8 +963,8 @@ class Erdr(unittest.TestCase):
                 con.execute("COPY (SELECT * REPLACE (CAST(doc_id AS BIGINT) AS doc_id" + (", CAST(adjudication_date AS DATE) AS adjudication_date" if "adjudication_date" in kol else "") + ") FROM (VALUES "
                             + ",".join("(" + ",".join(E.sq(str(x)) for x in r) + ")" for r in rr) + f") t({','.join(kol)})) TO '{d}/{nazva}_2024.parquet' (FORMAT parquet)")
             akt = ["doc_id", "cause_num", "adjudication_date", "court_name", "judge", "judgment_form"]
-            zapys("pary", ["erdr", "k", "pozytsiia", "zviazok", *akt], [(N1, "757/1/24", "shapka", "provadzhennia_akta", 11, "757/1/24-к", "2024-05-01", "Суд", "Вовк С. В.", "Ухвала"), (N3, "757/1/24", "tekst", "zghadka", 12, "757/1/24-к", "2024-05-02", "Суд", "Вовк С. В.", "Вирок"),
-                                                                      (N1, "757/2/24", "tekst", "zghadka", 13, "757/2/24", "2023-05-02", "Суд", "Вовк С. В.", "Ухвала")])
+            zapys("pary", ["erdr", "k", "pozytsiia", "zviazok", *akt], [(N1, "757/1/24", "shapka", "provadzhennia_akta", 11, "757/1/24-к", "2024-05-01", "Суд", "Вигадько С. В.", "Ухвала"), (N3, "757/1/24", "tekst", "zghadka", 12, "757/1/24-к", "2024-05-02", "Суд", "Вигадько С. В.", "Вирок"),
+                                                                      (N1, "757/2/24", "tekst", "zghadka", 13, "757/2/24", "2023-05-02", "Суд", "Вигадько С. В.", "Ухвала")])
             zapys("opysky", ["nomer", *akt], [(N1[:-1], 14, "757/4/24", "2024-06-01", "Суд 2", "Іванов І. І.", "Ухвала"), ("999", 15, "757/5/24", "2024-06-01", "Суд", "Іванов І. І.", "Ухвала")])
             zapys("dok", ["doc_id", "publikatsiia"], [(11, "skorochena"), (12, "povna")])
 
@@ -979,7 +979,7 @@ class Erdr(unittest.TestCase):
                     return list(csv.DictReader(f, delimiter="\t")), "\n".join(m.UVAGA), m
             r, u, m = pusk(nomer=N1)
             self.assertEqual([{k: x[k] for k in ("erdr", "doc_id", "cause_num", "adjudication_date", "court_name", "judge", "judgment_form", "web_url", "pozytsiia", "publikatsiia")} for x in r],
-                             [dict(erdr=N1, doc_id="11", cause_num="757/1/24-к", adjudication_date="2024-05-01", court_name="Суд", judge="Вовк С. В.", judgment_form="Ухвала", web_url="https://reyestr.court.gov.ua/Review/11", pozytsiia="shapka", publikatsiia=E.NAZVY_PUBLIKATSII["skorochena"])])
+                             [dict(erdr=N1, doc_id="11", cause_num="757/1/24-к", adjudication_date="2024-05-01", court_name="Суд", judge="Вигадько С. В.", judgment_form="Ухвала", web_url="https://reyestr.court.gov.ua/Review/11", pozytsiia="shapka", publikatsiia=E.NAZVY_PUBLIKATSII["skorochena"])])
             for x in ("1 пар покажчика відкинуто", "1 документів містять число на одну цифру відмінне", "1 документів із номером — скорочені публікації"):
                 self.assertIn(x, u)
             for x in ("понад 3 доби", "збігів у покажчику ЄРДР не виявлено", "номер ЄРДР має 17 цифр", "зібрано до збирача", "не охоплено"):

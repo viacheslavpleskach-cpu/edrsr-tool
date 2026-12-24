@@ -41,12 +41,12 @@ class Review(unittest.TestCase):
 
     def test_38_realni_varianty_adres(self):
         # доопрацювання № 38 (план рецензії R3): варіанти, у яких користувачі копіюють адреси сайту реєстру
-        dobri = ['http://reyestr.court.gov.ua/Review/138113059', 'https://reyestr.court.gov.ua/Review/138113059/',
-                 'https://www.reyestr.court.gov.ua/Review/138113059', 'https://REYESTR.court.gov.ua/Review/138113059',
-                 'https://reyestr.court.gov.ua:443/Review/138113059', 'https://reyestr.court.gov.ua/Review/138113059#p2',
+        dobri = ['http://reyestr.court.gov.ua/Review/140000002', 'https://reyestr.court.gov.ua/Review/140000002/',
+                 'https://www.reyestr.court.gov.ua/Review/140000002', 'https://REYESTR.court.gov.ua/Review/140000002',
+                 'https://reyestr.court.gov.ua:443/Review/140000002', 'https://reyestr.court.gov.ua/Review/140000002#p2',
                  'https://www.reyestr.court.gov.ua/?reg_numb=100000001']
         ids, nevyz, _, n = E.rozibraty_ids(', '.join(dobri))
-        self.assertEqual((ids, nevyz, n), (['138113059', '100000001'], [], 7))
+        self.assertEqual((ids, nevyz, n), (['140000002', '100000001'], [], 7))
         pohani = ['https://reyestr.court.gov.ua:8443/Review/1', 'https://user@reyestr.court.gov.ua/Review/1',
                   'https://www.reyestr.court.gov.ua.evil.example/Review/1', 'https://xreyestr.court.gov.ua/Review/1',
                   'https://reyestr.court.gov.ua/review/1']      # рецензія R4: шлях іншим регістром — не розпізнано
@@ -107,19 +107,19 @@ class Index(unittest.TestCase):
 
     def test_45_suddia_zapysy_nove(self):
         # № 45: nove з --judge — записи судді зі ступенем збігу в підсумку (як у meta), а не лише в журналі
-        r = subprocess.run([sys.executable,'-I',T.SCRIPT,'nove','--dniv','2','--court','2606','--judge','Вовк С. В.',
+        r = subprocess.run([sys.executable,'-I',T.SCRIPT,'nove','--dniv','2','--court','2606','--judge','Вигадько С. В.',
                             '--dzherelo','indeks','--out','r45.tsv'],
                            cwd=self.work,env=self.renv,capture_output=True,text=True,timeout=90)
         self.assertEqual(r.returncode,0,r.stderr)
         j = json.loads((Path(self.work)/'r45.tsv.pidsumok.json').read_text(encoding='utf-8'))
-        self.assertEqual([z['zapys'] for z in j['suddia_zapysy']],['Вовк С. В.'])
+        self.assertEqual([z['zapys'] for z in j['suddia_zapysy']],['Вигадько С. В.'])
         self.assertTrue(j['suddia_zapysy'][0]['zbig'])
-        r = subprocess.run([sys.executable,'-I',T.SCRIPT,'nove','--dniv','2','--court','2606','--judge','Вовк',
+        r = subprocess.run([sys.executable,'-I',T.SCRIPT,'nove','--dniv','2','--court','2606','--judge','Вигадько',
                             '--dzherelo','indeks','--out','r45b.tsv'],
                            cwd=self.work,env=self.renv,capture_output=True,text=True,timeout=90)
         j = json.loads((Path(self.work)/'r45b.tsv.pidsumok.json').read_text(encoding='utf-8'))
         self.assertTrue(any('неповний збіг' in u for u in j['poperedzhennia']), j['poperedzhennia'])
-        self.assertEqual(j['suddia_zapysy'],[{'zapys':'Вовк С. В.','zbig':'неповний'}])   # рецензія R4: рівень збігу
+        self.assertEqual(j['suddia_zapysy'],[{'zapys':'Вигадько С. В.','zbig':'неповний'}])   # рецензія R4: рівень збігу
 
     def test_40_flags(self):
         r = self.cli('doc','--id','149999999','--svizhe')
