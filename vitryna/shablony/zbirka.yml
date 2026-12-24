@@ -1,0 +1,50 @@
+name: Збірка плагіна
+# Збирає плагін із чинних джерел, перевіряє і публікує нову версію, якщо вміст змінився.
+# Код збирача — edrsr-tool, тека vitryna; цей файл — копія vitryna/shablony/zbirka.yml. Ключів не потребує.
+on:
+  schedule:
+    - cron: '47 11 * * *'    # ≈13:47 за Києвом; GitHub може запізнюватися
+  workflow_dispatch:
+    inputs:
+      lyshe_versiia:
+        description: Підняти лише номер версії (перевірка автооновлення)
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: zbirka
+jobs:
+  zbirka:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: klon
+      - name: Джерела
+        run: |
+          mkdir dzh
+          for r in edrsr-tool sdi-tools espl-hudoc; do
+            git clone -q --depth 1 "https://github.com/viacheslavpleskach-cpu/$r" "dzh/$r"
+            echo "$r $(git -C "dzh/$r" rev-parse --short HEAD)"
+          done
+      - name: Тести збирача
+        run: python3 -I -m unittest discover -s dzh/edrsr-tool/vitryna/tests
+      - name: Збірка й контрольні запити
+        run: |
+          python3 -I dzh/edrsr-tool/vitryna/zbyrach/zibraty.py --edrsr dzh/edrsr-tool --sdi dzh/sdi-tools --espl dzh/espl-hudoc --vykhid vy
+          python3 -m pip install -q --break-system-packages duckdb striprtf openpyxl pypdf
+          S="$PWD/vy/plugins/sudova-praktyka/skills"
+          mkdir proba && cd proba
+          python3 -I "$S/edrsr-court-decisions/scripts/edrsr.py" meta --case "990SCGC/1/25" --dzherelo indeks --out s.tsv
+          test "$(wc -l < s.tsv)" -ge 2
+          python3 -I "$S/praktyka-espl/scripts/hudoc.py" indeks --onovyty
+          python3 -I "$S/praktyka-espl/scripts/hudoc.py" meta --zaiava 21722/11 --dzherelo indeks > h.txt
+          grep -q 001-115871 h.txt
+      - name: Публікація
+        env:
+          LYSHE_VERSIIA: ${{ inputs.lyshe_versiia }}
+        run: |
+          DOD=(); if [ "$LYSHE_VERSIIA" = true ]; then DOD=(--lyshe-versiia); fi
+          python3 -I dzh/edrsr-tool/vitryna/zbyrach/opublikuvaty.py --klon klon --edrsr dzh/edrsr-tool --sdi dzh/sdi-tools --espl dzh/espl-hudoc "${DOD[@]}"
