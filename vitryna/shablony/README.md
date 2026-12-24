@@ -9,13 +9,24 @@
 
 ## Встановлення
 
-1. Відкрийте сторінку Plugins: <https://claude.ai/plugins>.
-2. Додайте джерело (Add → Add marketplace): `{AKAUNT}/{PLAHIN}`. Увімкніть **Sync automatically**, якщо такий перемикач є.
-3. Установіть плагін «Судова практика: ЄДРСР і ЄСПЛ».
-4. У налаштуваннях Claude ввімкніть виконання коду й дозвольте доступ до мережі для доменів:
-   `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`,
-   `od.reyestr.court.gov.ua`, `court.gov.ua`, `dsa.court.gov.ua`, `data.gov.ua`, `hudoc.echr.coe.int`, `hudoc.exec.coe.int`.
-5. Почніть новий чат.
+Зручніше на комп'ютері. На планах Team і Enterprise кроки 1 і 2 виконує власник організації (**Organization settings → Capabilities**).
+
+1. **Settings → Capabilities**: увімкніть **Code execution and file creation** (у новому вигляді — **Create and edit files**) і **Allow network egress** (**Use the internet while making files**).
+2. У **Domain allowlist** залиште **Package managers only**, а до **Additional allowed domains** додайте:
+
+   | Адреси | Для чого |
+   |---|---|
+   | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | індекси для швидкого пошуку, перевірка нової версії |
+   | `od.reyestr.court.gov.ua` | тексти судових рішень |
+   | `court.gov.ua`, `dsa.court.gov.ua`, `data.gov.ua` | річні архіви ЄДРСР, коли індексу недостатньо |
+   | `hudoc.echr.coe.int`, `hudoc.exec.coe.int` | практика ЄСПЛ і стан виконання рішень |
+
+   Якщо вибрано **None**, додайте ще `pypi.org` і `files.pythonhosted.org`: звідти встановлюються допоміжні пакети.
+3. Відкрийте <https://claude.ai/plugins> → **Add → Add marketplace** → `{AKAUNT}/{PLAHIN}`. Увімкніть **Sync automatically**, якщо такий перемикач є.
+4. Установіть плагін «Судова практика: ЄДРСР і ЄСПЛ» і почніть **новий чат**.
+5. Перевірка: «Який код у ЄДРСР має Голосіївський районний суд міста Києва?» — має бути 2601.
+
+Назви кнопок — за документацією Claude на грудень 2026 року; вони можуть трохи змінитися.
 
 ## Приклади запитів
 
@@ -33,5 +44,12 @@
 - Джерела — відкриті дані ДСА України і бази HUDOC. Важливі реквізити й цитати звіряйте з першоджерелом.
 - Реєстр містить не всі рішення, а імена учасників у текстах знеособлено.
 - У реєстрі вказано суддю-доповідача; склад колегії плагін не встановлює.
+
+## Якщо не працює
+
+- Claude відповідає з пам'яті — почніть новий чат і напишіть: «Використай плагін “Судова практика”».
+- Claude пише, що домен заблоковано, — додайте названу адресу до дозволених і почніть новий чат.
+- Не встановлюються пакети `duckdb`, `striprtf`, `openpyxl`, `pypdf` — виберіть **Package managers only** або додайте дві адреси з кроку 2.
+- Немає кнопки **Add marketplace** — на робочому обліковому записі зверніться до власника організації, на телефоні відкрийте сторінку в браузері на комп'ютері.
 
 Вміст репозиторію збирається автоматично; зміни, внесені тут вручну, наступна збірка перезапише.
