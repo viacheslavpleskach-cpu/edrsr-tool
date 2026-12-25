@@ -37,6 +37,9 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.9 (25.12.2026; реєстр пропозицій, № 427): крок версії (patch / minor / major) рахується від main, на якому свої коміти лежать
+перед перенесенням, а не від main на початку роботи. Раніше, коли main зрушив двічі (перевірка, потім повторна перед push),
+виправлення ставало новою можливістю: 1.108.1 від 1.108.0 → 1.109.1 → 1.111.0 замість 1.110.1.
 1.8 (22.12.2026): `--testy` запускає тести без загальних і системних налаштувань git, як на сервері GitHub (імені автора там
 немає). Раніше тест, що покладався на `git config --global`, тут проходив, а після push падав (плагін 1.98.0, запуск 51145063038).
 1.7 (22.12.2026; реєстр пропозицій, № 262): крок 7 — константа версії скрипта проти заголовка. У protokoly_poshuk.py 2.3.1
@@ -337,7 +340,7 @@ def perevirka(testy=False):
             zberezhena.write_text(s + "\n", encoding="utf-8")
     if not git("rev-list", "origin/main..HEAD").split():
         raise Zupynka(1, "Немає ненадісланих комітів — push не потрібен.")
-    bazova_v = versiia_u(baza)
+    osnova_v = versiia_u(git("merge-base", "HEAD", "origin/main").strip())   # 1.9: до rebase — від цієї версії піднято свою
     main_v = versiia_u("origin/main")
     chuzhi = git("log", "--format=%h %an: %s", f"{baza}..origin/main").splitlines()
     if subprocess.run(["git", "-C", str(KORIN), "merge-base", "--is-ancestor", "origin/main", "HEAD"]).returncode != 0:
@@ -372,7 +375,7 @@ def perevirka(testy=False):
     if plahin_zmineno(zminy("origin/main", "HEAD")):
         potochna = versiia_u("HEAD")
         if potochna == main_v:
-            krok = krok_versii(bazova_v, pochatkova_v) if bazova_v and pochatkova_v and pochatkova_v != bazova_v else "patch"
+            krok = krok_versii(osnova_v, pochatkova_v) if osnova_v and pochatkova_v and pochatkova_v != osnova_v else "patch"
             stara_moia = pochatkova_v
             subprocess.run([sys.executable, "-I", str(SKIL / "versiia.py"), krok], check=True, capture_output=True)
             nova = versiia_u_robocha()
