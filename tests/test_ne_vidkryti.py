@@ -53,6 +53,18 @@ class Funktsii(unittest.TestCase):
         E.podil_status0([("6", "2026-12-01", "2026-12-02", "2026", "1")], kol, {"2026": lambda: self.fail("зайве читання архіву")})
 
 
+    def test_ostannii_den(self):
+        """№ 388: за останній робочий день даних набір ще поповнюється."""
+        m = modul()
+        m.kyiv_now = lambda: dt.datetime(2026, 12, 25, 12)
+        f = m.ostannii_den_nepovnyi
+        for arh, ochik in (((2026, "2026-12-24", None), ["2026-12-24", "2026-12-24"]), ((2026, "2026-12-20", None), ["2026-12-18", "2026-12-20"]),   # неділя → з п'ятниці
+                           ((2026, "2026-12-24", "2026-12-24"), ["2026-12-24"] * 2), ((2026, "2026-12-24", "2027-01-31"), ["2026-12-24"] * 2),
+                           ((2026, "2026-12-24", "2026-12-17"), ["2026-12-24"] * 2), ((2026, "2026-12-24", "2026-12-16"), None),       # 5 і 6 робочих днів
+                           ((2025, "2026-12-24", None), None), ((2026, "2026-12-10", None), None), ((2026, "2026-12-11", None), ["2026-12-11"] * 2),       # 15 і 14 днів
+                           ((2026, "", None), None), ((2026, None, None), None), ((2026, "грудень", None), None)):
+            self.assertEqual(f(*arh), ochik, arh)
+
     def test_vidkladeno_na_rik(self):
         m = modul()
         m.kyiv_now = lambda: dt.datetime(2026, 12, 24, 12)
@@ -99,6 +111,12 @@ class Arkhiv(T.Base):
         self.assertEqual((p["imovirno_ne_vidkryti"], len([u for u in m.UVAGA if VYL in u])), (None, 1))
         _, m, p = self.pusk("meta", "--years", "2026", "--case", "757/4/26")
         self.assertEqual((p["vidkladeno_na_rik"], any("відкладено" in u for u in m.UVAGA)), (0, False))
+
+    def test_ostannii_den_meta(self):
+        tekst = "за останній день даних (23.12.2026) у наборі ще можуть з'явитися документи"
+        for dod, ye in (((), 1), (("--to", "2026-12-23"), 1), (("--to", "2026-06-30"), 0), (("--case", "757/99999/26"), 1)):
+            _, m, p = self.pusk("meta", "--years", "2026", "--court", "2606", *dod)
+            self.assertEqual((sum(tekst in u for u in m.UVAGA), p["ostannii_den_nepovnyi"]), (ye, ["2026-12-23"] * 2 if ye else None), dod)
 
     def test_doc(self):
         _, m, p = self.pusk("doc", "--years", "2026", "--id", "140000001,140000002,140000003,140000004")

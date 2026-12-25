@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.10.0 (24.12.2026; реєстр пропозицій № 375): команда poiava — коли рядок уперше з'явився в наборі
+Автор: В'ячеслав Плескач. Версія 4.10.1 (25.12.2026; реєстр пропозицій № 388): meta й all попереджають, коли вибірка охоплює
+останній робочий день даних — за нього в наборі ще можуть з'явитися документи (ostannii_den_nepovnyi у підсумку). Версія 4.10.0 (24.12.2026; реєстр пропозицій № 375): команда poiava — коли рядок уперше з'явився в наборі
 ЄДРСР і коли документ отримав (чи втратив) загальний доступ, за журналом щоденних зрізів (zhurnal_indeks.py, релізи z-…,
 zhurnal_meta.json; EDRSR_ZHURNAL — інша адреса чи тека). Версія 4.9.3 (24.12.2026; реєстр пропозицій № 374): документи зі status 0 названо «без загального
 доступу», а не «вилучено з доступу»: більшість із них ніхто не вилучав — доступ відкладено чи обмежено законом; ухвали про обшук і
@@ -209,7 +210,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.10.0'
+VERSION = '4.10.1'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -1460,6 +1461,31 @@ def tekst_nevidkrytykh(n):
             'це останні дні даних, реєстр зазвичай відкриває документ наступного робочого дня')
 
 
+# 4.10.1 (реєстр пропозицій № 388): частина рядків потрапляє до набору на добу пізніше. Перший замір журналу (№ 375, 25.12.2026):
+# із 46 106 документів, що надійшли 23.12.2026, 3 442 (7,5 %) з'явилися лише в наступному зрізі. Замір — за один день, тож частки
+# в попередженні немає. Документ зазвичай надсилають у перші дні після ухвалення: період ухвалення, що закінчився давніше,
+# останнього дня даних майже не стосується.
+NADSYLANNIA_ROB_DNIV = 5
+SVIZHI_DANI_DNIV = 14      # давніший архів (--local, кеш): «повторити запит наступного робочого дня» не допоможе
+
+
+def ostannii_den_nepovnyi(rik, ostannia, date_to):
+    """→ [від, до] — дні надходження, за які набір ще поповнюється (останній робочий день даних і вихідні після нього), або None,
+    якщо вибірка їх не охоплює або дані давні. rik — найновіший рік вибірки, ostannia — остання дата в його джерелі, date_to — межа ухвалення."""
+    import datetime as dt
+    try:
+        vid = dt.date.fromisoformat(ostannia or '')
+        if str(vid.year) != str(rik) or (kyiv_now().date() - vid).days > SVIZHI_DANI_DNIV:
+            return None
+        if date_to and date_to < ostannia and robochykh_dniv(date_to, ostannia) > NADSYLANNIA_ROB_DNIV:
+            return None
+    except ValueError:
+        return None
+    while vid.weekday() > 4:
+        vid -= dt.timedelta(days=1)
+    return [vid.isoformat(), ostannia]
+
+
 def write_tsv(path, cols, rows):
     if 'web_url' in cols and 'doc_url' in cols:
         wi = cols.index('web_url')
@@ -2033,6 +2059,13 @@ def cmd_meta(a):
         else:
             uvaga(f'ще {len(vylucheni)} документів за цими умовами — без загального доступу (status 0: у даних є лише реквізити, тексту '
                   'немає) — у результат не включено; перелік — з --include-removed' + tekst_vidkladenykh(vr))
+    o = ostanni.get(str(years[-1]), '')
+    nepovnyi = ostannii_den_nepovnyi(years[-1], o() if callable(o) else o, a.date_to)
+    if nepovnyi:
+        d1, d2 = ('.'.join(reversed(x.split('-'))) for x in nepovnyi)
+        uvaga(f"за останній день даних ({d1 if d1 == d2 else d1 + '–' + d2}) у наборі ще можуть з'явитися документи: частина рядків "
+              'потрапляє до нього на добу пізніше. Немає документа за цей день — не доказ, що його не надіслано; повторити запит '
+              'наступного робочого дня')
     namesakes = []
     for t_ in bez_zbihu_pib(a.judge, vsi_pib):
         uvaga(t_ + '. Перевірте написання; якщо це та сама особа, додайте цей запис до --judge через «;»')
@@ -2069,7 +2102,7 @@ def cmd_meta(a):
                      for v, n in sorted(cnt.items(), key=lambda x: -x[1])]
     write_sources(a.out, used)
     write_pidsumok(a.out, 'meta', used, dokumentiv=len(rows), vylucheno_status0=len(vyl), imovirno_ne_vidkryti=nv, vidkladeno_na_rik=vr,
-                   vylucheno_vkliucheno=bool(a.include_removed), roky=[years[0], years[-1]],
+                   vylucheno_vkliucheno=bool(a.include_removed), roky=[years[0], years[-1]], ostannii_den_nepovnyi=nepovnyi,
                    suddia_zapysy=namesakes)
     return a.out
 

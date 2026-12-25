@@ -48,7 +48,9 @@ class Nulovi36(unittest.TestCase):
         # поточна: будні без документів — розрив; вихідні — нульові дні
         self.assertEqual(set(gaps.get('potochna', [])), budni)
         self.assertEqual(set(nul.get('potochna', [])), vykhidni)
-        self.assertIsNone(m['dni']['pidtverdzheno'] if budni else None)
+        # підтверджено — лише вихідні на початку вікна (запуск у п'ятницю чи суботу), до першого буднього дня без документів
+        pered = sorted(d for d in vykhidni if d < min(budni))
+        self.assertEqual(m['dni']['pidtverdzheno'], [vid, pered[-1]] if pered else None)
 
 
 if __name__ == '__main__':
