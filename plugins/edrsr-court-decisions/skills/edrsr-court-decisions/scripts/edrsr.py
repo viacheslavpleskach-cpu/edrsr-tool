@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.10.1 (25.12.2026; реєстр пропозицій № 388): meta й all попереджають, коли вибірка охоплює
+Автор: В'ячеслав Плескач. Версія 4.11.0 (25.12.2026; реєстр пропозицій № 413): zatrymka без --judge — дні від ухвалення до
+надходження по суду загалом за півріччями (--krok: також misiats, rik), формами й видами; суддів у підсумку немає. З --judge —
+без змін. Версія 4.10.1 (25.12.2026; реєстр пропозицій № 388): meta й all попереджають, коли вибірка охоплює
 останній робочий день даних — за нього в наборі ще можуть з'явитися документи (ostannii_den_nepovnyi у підсумку). Версія 4.10.0 (24.12.2026; реєстр пропозицій № 375): команда poiava — коли рядок уперше з'явився в наборі
 ЄДРСР і коли документ отримав (чи втратив) загальний доступ, за журналом щоденних зрізів (zhurnal_indeks.py, релізи z-…,
 zhurnal_meta.json; EDRSR_ZHURNAL — інша адреса чи тека). Версія 4.9.3 (24.12.2026; реєстр пропозицій № 374): документи зі status 0 названо «без загального
@@ -169,7 +171,7 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
   meta    — відбір метаданих (суд, суддя в будь-якому записі ПІБ, вид, форма, інстанція, категорія, справа, дати) → TSV
   doc     — рішення за doc_id або посиланням reyestr.court.gov.ua/Review/<id> → TSV
   nove    — документи, оприлюднені за останні N днів (--dniv), з фільтрами справи, суду, судді → TSV (моніторинг)
-  zatrymka — дні від ухвалення до надходження до реєстру: суддя на тлі суду → XLSX і TSV
+  zatrymka — дні від ухвалення до надходження до реєстру: суддя на тлі суду, а без --judge — суд загалом за періодами → XLSX і TSV
   erdr    — номери ЄРДР у завантажених текстах і справи вибірки зі спільним номером → TSV
   texts   — паралельне завантаження RTF за TSV і перетворення в TXT
   grep    — пошук за регулярним виразом у завантажених текстах → TSV збігів з фрагментами (+ відфільтрований TSV)
@@ -188,6 +190,7 @@ data.gov.ua (резерв) і за недоступності ДСА попер�
   python3 edrsr.py report --in hits.tsv.docs.tsv --dir texts --xlsx reiestr.xlsx --pdf rishennia.pdf
   python3 edrsr.py all --years 2025-2026 --case "761/99999/25" --name sprava_761_99999_25
   python3 edrsr.py zatrymka --years 2025-2026 --court 2606 --judge "Вигадько С.В." --from 2025-01-01 --out suddia_zatrymka
+  python3 edrsr.py zatrymka --years 2025-2026 --court 1070 --form 3 --from 2025-01-01 --out sud_zatrymka
   python3 edrsr.py erdr --in suddia.tsv --dir texts --out erdr.tsv
   python3 edrsr.py meta --case-file kolehiia.tsv --court 4874 --years 2025-2026 --out kolehiia_rishennia.tsv
 
@@ -210,7 +213,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.10.1'
+VERSION = '4.11.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -3482,14 +3485,151 @@ def _stat(xs, porih):
             'chastka_ponad_porih': round(100 * sum(x > porih for x in xs) / len(xs), 1)}
 
 
+KROKY = {'misiats': 'Місяць ухвалення', 'pivrichchia': 'Півріччя ухвалення', 'rik': 'Рік ухвалення'}
+
+
+def _period(d, krok):
+    """'2026-08-…' → '2026-08' | '2026 II' | '2026'."""
+    return d[:7] if krok == 'misiats' else d[:4] if krok == 'rik' else f"{d[:4]} {'I' if d[5:7] <= '06' else 'II'}"
+
+
+def _kinets_periodu(p):
+    """Останній день періоду, який повертає _period."""
+    import datetime as dt
+    r_ = int(p[:4])
+    m_ = int(p[5:7]) if len(p) == 7 and p[4] == '-' else 6 if p.endswith(' I') else 12
+    return dt.date(r_ + (m_ == 12), m_ % 12 + 1, 1) - dt.timedelta(days=1)
+
+
+def zatrymka_sudu(a):
+    """4.11.0 (№ 413): дні від ухвалення до надходження до реєстру по суду загалом: за періодами ухвалення, видами судочинства й
+    формами. Суддів у підсумку й Excel немає; документи суду — у <out>.sud.tsv, як і в режимі судді."""
+    import datetime as dt
+    osnova = re.sub(r'\.(tsv|xlsx)$', '', a.out)
+    a.out = osnova + '.sud.tsv'
+    cmd_meta(a)
+    vsi = read_tsv(a.out)
+    rows, nezvazh = [], 0
+    for r in vsi:
+        r['_z'] = _dni(r.get('adjudication_date'), r.get('receipt_date'))
+        if r['_z'] is None or r['_z'] < 0:
+            nezvazh += 1
+        else:
+            rows.append(r)
+    if not rows:
+        sys.exit('Документів суду за цими умовами не знайдено. Перевірте суд, період, вид і форму.')
+    p = a.porih
+
+    def stat(rr):
+        xs = [r['_z'] for r in rr]
+        return {**_stat(xs, p), **{f'chastka_ponad_{g}': round(100 * sum(x > g for x in xs) / len(xs), 2) for g in (1, 5, 15)},
+                'chastka_ponad_porih': round(100 * sum(x > p for x in xs) / len(xs), 2)}
+
+    usoho = stat(rows)
+    mezha_d = max(r['receipt_date'][:10] for r in rows)
+    hr = {}
+    for r in rows:
+        hr.setdefault(_period(r['adjudication_date'], a.krok), []).append(r)
+    periody = []
+    for k in sorted(hr):
+        nep = (dt.date.fromisoformat(mezha_d) - _kinets_periodu(k)).days < max(usoho['p90'], 1)
+        periody.append({'period': k, **stat(hr[k]), 'povnota': 'неповний: пізні надходження ще можуть бути невідомі' if nep else 'так'})
+    hv = {}
+    for r in rows:
+        hv.setdefault((r.get('justice_kind_name') or '', r.get('judgment_form') or ''), []).append(r)
+    za_vydom = [{'vyd': k[0], 'forma': k[1], **stat(hv[k])} for k in sorted(hv)]
+    log('')
+    log(f'Дні від ухвалення до надходження до реєстру, суд загалом (поріг {p} дн.):')
+    for naz, st in [(x['period'], x) for x in periody] + [('усього', usoho)]:
+        log(f"  {naz:<9} док. {st['dokumentiv']:>7}  медіана {st['mediana']:>5}  p90 {st['p90']:>6}  макс. {st['max']:>5}  "
+            f"понад 5 дн.: {st['chastka_ponad_5']} %  понад {p} дн.: {st['chastka_ponad_porih']} %")
+    if nezvazh:
+        uvaga(f'{nezvazh} документів без дати або з датою надходження раніше ухвалення — не враховано')
+    pid_sud = {}
+    try:
+        with open(a.out + '.pidsumok.json', encoding='utf-8') as fh:
+            pid_sud = json.load(fh)
+        if not isinstance(pid_sud, dict):
+            raise ValueError('не словник')
+    except Exception as e:
+        pid_sud = {}
+        uvaga(f'підсумок вибірки суду {a.out}.pidsumok.json непридатний ({str(e)[:60]}) — джерела не перенесено')
+    vyl, nv = pid_sud.get('vylucheno_status0'), pid_sud.get('imovirno_ne_vidkryti') or None
+    if nv:
+        uvaga(tekst_nevidkrytykh(nv) + '; у показники не увійшли')
+    if (vyl or 0) - (nv['dokumentiv'] if nv else 0) > 0:
+        uvaga(f"{(vyl or 0) - (nv['dokumentiv'] if nv else 0)} документів суду за цими умовами — без загального доступу (status 0) — у "
+              'показники не увійшли')
+    if len(za_vydom) > 1:
+        uvaga('показники охоплюють різні види судочинства чи форми разом — дивіться аркуш «За видом і формою» або задайте --kind і --form')
+    nepovni = [x['period'] for x in periody if x['povnota'] != 'так']
+    if nepovni:
+        uvaga(f"межа даних — надходження до {mezha_d}: для періодів {', '.join(nepovni)} пізні надходження ще можуть бути невідомі — "
+              'менші показники не означають поліпшення')
+    uvaga('показник — дні від ухвалення до надходження до реєстру, а не встановлена затримка надсилання: дата ухвалення — не дата '
+          'складення повного тексту, дата надходження — не дата фактичного надсилання')
+    stovp = [('dokumentiv', 'Документів'), ('mediana', 'Медіана, днів'), ('p90', 'p90, днів'), ('max', 'Максимум, днів'),
+             ('chastka_ponad_1', 'Понад 1 день, %'), ('chastka_ponad_5', 'Понад 5 днів, %'), ('chastka_ponad_15', 'Понад 15 днів, %'),
+             ('chastka_ponad_porih', f'Понад {p} днів, %')]
+    tsv = osnova + '.tsv'
+    with open(tsv, 'w', encoding='utf-8', newline='') as f:
+        w = csv.writer(f, delimiter='\t', lineterminator='\n')
+        w.writerow(['period'] + [k for k, _ in stovp] + ['povnota'])
+        for x in periody:
+            w.writerow([x['period']] + [x[k] for k, _ in stovp] + [x['povnota']])
+        w.writerow(['usoho'] + [usoho[k] for k, _ in stovp] + [''])
+    xlsx = osnova + '.xlsx'
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'За періодами'
+        ws.append([KROKY[a.krok]] + [n for _, n in stovp] + ['Дані повні'])
+        for x in periody:
+            ws.append([x['period']] + [x[k] for k, _ in stovp] + [x['povnota']])
+        ws.append(['Усього'] + [usoho[k] for k, _ in stovp])
+        w2 = wb.create_sheet('За видом і формою')
+        w2.append(['Вид судочинства', 'Форма'] + [n for _, n in stovp])
+        for x in za_vydom:
+            w2.append([x['vyd'], x['forma']] + [x[k] for k, _ in stovp])
+        w3 = wb.create_sheet('Джерела')
+        w3.append(['Рік', 'Джерело'])
+        for y, d_ in sorted((pid_sud.get('dzherela') or {}).items()):
+            w3.append([y, d_])
+        w3.append(['Межа даних (найпізніше надходження)', mezha_d])
+        for u in UVAGA:
+            w3.append(['Попередження', u])
+        for wsx in wb.worksheets:
+            wsx.freeze_panes = 'A2'
+            wsx.column_dimensions['A'].width = 24
+            for c in wsx[1]:
+                c.font = Font(bold=True)
+        wb.properties.creator = AUTHOR
+        tekst_bez_formul(wb)
+        wb.save(xlsx)
+    except ImportError:
+        xlsx = None
+        uvaga('немає openpyxl — Excel не створено (лише TSV)')
+    log(f'→ {tsv} (показники за періодами)' + (f', {xlsx}' if xlsx else ''))
+    for k_, v_ in (pid_sud.get('mezhi_perevirky') or {}).items():
+        if k_ != 'rezhym_dzherela':
+            MEZHI.setdefault(k_, v_)
+    write_pidsumok(tsv, 'zatrymka', sorted((pid_sud.get('dzherela') or {}).items()), rezhym='sud', krok=a.krok, porih=p, sud=usoho,
+                   periody=periody, za_vydom_i_formoiu=za_vydom, vyklucheno_bez_daty=nezvazh, vylucheno_status0=vyl,
+                   imovirno_ne_vidkryti=nv, mezha_danykh=mezha_d, nepovni_periody=nepovni,
+                   pokaznyk='дні від ухвалення до надходження до реєстру (receipt_date − adjudication_date)', vybirka_sudu=a.out)
+    return tsv
+
+
 def cmd_zatrymka(a):
     """Затримка надсилання до реєстру (дата надходження − дата ухвалення) по судді на тлі суду: медіана, 90-й
     перцентиль, максимум, частка понад поріг; рейтинг суддів суду; топ документів судді. Вибірка суду — як у meta
     (з індексу, якщо є), без фільтра судді; суддю зіставляє judge_match."""
     if not (a.court or a.court_name):
-        sys.exit('Задайте суд (--court або --court-name): затримку судді порівнюють із судом.')
+        sys.exit('Задайте суд (--court або --court-name).')
     if not a.judge:
-        sys.exit('Задайте --judge.')
+        return zatrymka_sudu(a)
     osnova = re.sub(r'\.(tsv|xlsx)$', '', a.out)
     suddia, a.judge = a.judge, None
     a.out = osnova + '.sud.tsv'
@@ -4260,7 +4400,8 @@ def main():
         p.add_argument('--include-removed', action='store_true', help='включити документи зі status=0 (без загального доступу: лише реквізити, без тексту)')
 
     m = sp.add_parser('meta'); filters(m); m.add_argument('--out', required=True)
-    zt = sp.add_parser('zatrymka', help='дні від ухвалення до надходження до реєстру: суддя на тлі суду'); filters(zt)
+    zt = sp.add_parser('zatrymka', help='дні від ухвалення до надходження до реєстру: суддя на тлі суду; без --judge — суд загалом'); filters(zt)
+    zt.add_argument('--krok', choices=('misiats', 'pivrichchia', 'rik'), default='pivrichchia', help='без --judge: крок періодів (типово півріччя)')
     zt.add_argument('--porih', type=int, default=30, help='поріг, днів (частка документів понад нього; типово 30)')
     zt.add_argument('--top', type=int, default=30, help='скільки документів судді з найбільшою кількістю днів (типово 30)')
     zt.add_argument('--min-dok', type=int, default=20, help='поріг рейтингу: суддям (зокрема шуканому) з меншою кількістю документів місце не обчислюється (типово 20)')
