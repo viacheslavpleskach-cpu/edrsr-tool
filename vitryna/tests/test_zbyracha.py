@@ -112,6 +112,23 @@ class Zapobizhnyky(unittest.TestCase):
             r = subprocess.run([sys.executable, '-I', s], capture_output=True, text=True, env=dict(os.environ, PLAHIN_VERSIIA_URL='file:///nema', PLAHIN_CACHE=k))
             self.assertEqual((r.returncode, r.stdout.strip()), (0, "{'a': 1} не # коментар True"), r.stderr)
 
+    def test_rozdil_pro_lokalnu_zvirku(self):
+        """26.12.2026 (зовнішній аудит, № 6): розділ скіла про posylannia_espl.py, якого в плагіні немає, зупиняв збірку."""
+        t = ('---\nname: praktyka-espl\n---\n\n## Цитування\n\nФормула.\n\n## Перевірка посилань у готовому документі\n\nКоли документ готовий — '
+             '`posylannia_espl.py` (реєстр пропозицій, № 434):\n\n```bash\npython3 -I "../../posylannia_espl.py" --dokument vysnovok.docx\n```\n\n'
+             'Звіряє дату.\n\n## Стан виконання\n\nКартка справи.\n')
+        with tempfile.TemporaryDirectory() as k:
+            dz = dzherela(k)
+            pysaty(k, 'sdi/skills/praktyka-espl/SKILL.md', t)
+            pop = []
+            Z.zibraty(*dz, os.path.join(k, 'v'), '1.0.0', pop)
+            self.assertEqual(Z.pereviryty(os.path.join(k, 'v')), [])
+            v = Z.chytaty(k, 'v/plugins/sudova-praktyka/skills/praktyka-espl/SKILL.md')
+            self.assertNotIn('posylannia_espl', v)
+            self.assertNotIn('Перевірка посилань', v)
+            self.assertIn('## Цитування\n\nФормула.\n\n## Стан виконання\n\nКартка справи.\n', v)
+            self.assertFalse([p for p in pop if 'локальна звірка' in p], pop)
+
     def test_zhadka_zupyniaie(self):
         for z in (dict(skill='Методика проєкту «СДІ».\n'), dict(skill='Справа 757/123/24-к.\n'), dict(csv='id\nviacheslavpleskach\n'),
                   dict(edrsr=EDRSR.replace('"не # коментар"', '"з protokoly_poshuk.py"'))):
