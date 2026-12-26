@@ -29,6 +29,10 @@
   6. Процеси GitHub Actions (1.3): кожен .github/workflows/*.yml розбирається як YAML, команди кроків `run` з оболонкою
      bash/sh — `bash -n`, з оболонкою python — compile(); вирази ${{ … }} перед перевіркою замінюються заглушкою
      (GitHub підставляє їх до запуску оболонки). Нічого не виконується. Помилка — код 1 з переліком кроків.
+  8. Пробна збірка публічного плагіна sudova-praktyka (1.10): якщо свої коміти змінюють по суті (не лише номер версії) те, з чого його
+     складено, — запускається збирач edrsr-tool `vitryna/zbyrach/zibraty.py`. Сусідні репозиторії — з main на GitHub або з теки
+     PERED_PUSH_SUSIDY (там клони edrsr-tool, sdi-tools, espl-hudoc: коли одна робота змінює кілька репозиторіїв). Заборонена згадка чи
+     збій збирача — код 1; сусідні репозиторії не завантажилися — лише рядок «не виконано», push не зупиняється.
 Коди: 0 — можна push; 1 — виправне (автор, версія, журнал); 2 — зупинитися й показати власнику.
 
 1.1 (19.12.2026): після коду 0 запам'ятовується перевірений HEAD (.git/pered_push_ok). Якщо наступна перевірка в тому
@@ -37,6 +41,8 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.10 (26.12.2026; реєстр пропозицій, № 475): крок 8. Новий розділ скіла «praktyka-espl» у sdi-tools зупинив би щоденну збірку публічного
+плагіна (зовнішній аудит 26.12.2026, № 6), а до push цього не було видно.
 1.9 (25.12.2026; реєстр пропозицій, № 427): крок версії (patch / minor / major) рахується від main, на якому свої коміти лежать
 перед перенесенням, а не від main на початку роботи. Раніше, коли main зрушив двічі (перевірка, потім повторна перед push),
 виправлення ставало новою можливістю: 1.108.1 від 1.108.0 → 1.109.1 → 1.111.0 замість 1.110.1.
@@ -421,6 +427,9 @@ def perevirka(testy=False):
     if chuzhi_avtory:
         raise Zupynka(1, "Коміти з іншим автором (виправити: git commit --amend --no-edit --reset-author після git config у клоні):\n"
                       + "\n".join(f"  {l}" for l in chuzhi_avtory))
+    p8 = krok_vitryny(zminy("origin/main", "HEAD"))   # 8. публічний плагін (1.10)
+    if p8:
+        povidomlennia.append(p8)
     if testy and (KORIN / "tests").is_dir():
         r = testy_bez_nalashtuvan()
         if r.returncode != 0:
@@ -517,6 +526,47 @@ def krok_procesiv(svoi_faily):
         raise Zupynka(1, "Помилки синтаксису в командах процесів GitHub Actions (bash -n / compile; ${{ … }} — заглушка):\n"
                       + "\n".join(f"  {p}" for p in pomylky))
     return f"процеси GitHub Actions: кроків з командами {krokiv}, помилок синтаксису немає" if krokiv else None
+
+
+# 1.10: з яких файлів складено публічний плагін sudova-praktyka — за репозиторіями
+VITRYNA = {"edrsr-tool": ("vitryna/zbyrach/", "vitryna/shablony/", "plugins/edrsr-court-decisions/skills/edrsr-court-decisions/SKILL.md",
+                          "plugins/edrsr-court-decisions/skills/edrsr-court-decisions/reference/dzherela.md",
+                          "plugins/edrsr-court-decisions/skills/edrsr-court-decisions/reference/kody.md",
+                          "plugins/edrsr-court-decisions/skills/edrsr-court-decisions/scripts/edrsr.py"),
+           "sdi-tools": ("skills/praktyka-espl/SKILL.md", "skills/praktyka-espl/scripts/hudoc.py")}
+AKAUNT_URL = "https://github.com/viacheslavpleskach-cpu/"
+
+
+def krok_vitryny(svoi_faily):
+    """Крок 8: пробна збірка публічного плагіна → рядок звіту або None (файлів плагіна не змінено)."""
+    tut = "edrsr-tool" if hasattr(V, "TEKA") else "sdi-tools"
+    zmineni = [f for f in svoi_faily if f.startswith(VITRYNA[tut]) and zmineno_po_suti(f, "origin/main", "HEAD")]
+    if not zmineni:
+        return None
+    susidy = os.environ.get("PERED_PUSH_SUSIDY")
+    with tempfile.TemporaryDirectory() as t:
+        teky = {}
+        for r in ("edrsr-tool", "sdi-tools", "espl-hudoc"):
+            teky[r] = str(KORIN) if r == tut else os.path.join(susidy or t, r)
+            if r == tut or susidy:
+                continue
+            try:
+                k = subprocess.run(["git", "clone", "-q", "--depth", "1", AKAUNT_URL + r, teky[r]], capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                k = None
+            if k is None or k.returncode:
+                return f"пробну збірку публічного плагіна НЕ виконано: {r} не завантажився — сказати про це власнику (змінено: {', '.join(zmineni)})"
+        zbyrach = os.path.join(teky["edrsr-tool"], "vitryna", "zbyrach", "zibraty.py")
+        nemaie = [x for x in (zbyrach, teky["sdi-tools"], teky["espl-hudoc"]) if not os.path.exists(x)]
+        if nemaie:
+            return f"пробну збірку публічного плагіна НЕ виконано: немає {', '.join(nemaie)} — сказати про це власнику"
+        k = subprocess.run([sys.executable, "-I", zbyrach, "--edrsr", teky["edrsr-tool"], "--sdi", teky["sdi-tools"], "--espl", teky["espl-hudoc"],
+                            "--vykhid", os.path.join(t, "vykhid")], capture_output=True, text=True)
+        if k.returncode:
+            raise Zupynka(1, f"Публічний плагін sudova-praktyka з цими змінами не збереться (код {k.returncode}). Виправити текст або додати правило в "
+                          "edrsr-tool vitryna/zbyrach/pravyla.py; якщо правило вже є в іншому локальному клоні — задати PERED_PUSH_SUSIDY:\n"
+                          + (k.stdout + k.stderr).strip()[-2500:])
+    return f"пробна збірка публічного плагіна sudova-praktyka — OK ({', '.join(zmineni)})"
 
 
 def versiia_u_robocha():
