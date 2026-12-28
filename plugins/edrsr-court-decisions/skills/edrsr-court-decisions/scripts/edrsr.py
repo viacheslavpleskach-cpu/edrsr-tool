@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """ЄДРСР: вибірка судових рішень з відкритих даних (сайт ДСА court.gov.ua; резерв — data.gov.ua), тексти, пошук за текстом, реєстр Excel і зведений PDF.
 
-Автор: В'ячеслав Плескач. Версія 4.11.0 (25.12.2026; реєстр пропозицій № 413): zatrymka без --judge — дні від ухвалення до
+Автор: В'ячеслав Плескач. Версія 4.12.0 (28.12.2026; реєстр пропозицій № 556): zatrymka з --judge — кілька порогів одразу
+(--porohy, типово 1,10,30,60,100): кількість і частка документів судді й інших суддів, разом і за видом та формою (аркуш «Пороги»,
+porohy у підсумку), і чернетка абзацу для висновку (<out>.abzats.txt). Версія 4.11.0 (25.12.2026; реєстр пропозицій № 413): zatrymka без --judge — дні від ухвалення до
 надходження по суду загалом за півріччями (--krok: також misiats, rik), формами й видами; суддів у підсумку немає. З --judge —
 без змін. Версія 4.10.1 (25.12.2026; реєстр пропозицій № 388): meta й all попереджають, коли вибірка охоплює
 останній робочий день даних — за нього в наборі ще можуть з'явитися документи (ostannii_den_nepovnyi у підсумку). Версія 4.10.0 (24.12.2026; реєстр пропозицій № 375): команда poiava — коли рядок уперше з'явився в наборі
@@ -213,7 +215,7 @@ except ImportError:
     fcntl = None
     import msvcrt
 
-VERSION = '4.11.0'
+VERSION = '4.12.0'
 AUTHOR = "В'ячеслав Плескач"
 UA = f'edrsr.py/{VERSION} (+https://github.com/viacheslavpleskach-cpu/edrsr-tool)'  # чесний User-Agent, без імітації браузера
 SVIZHIST_H = 12  # на скільки годин архів data.gov.ua має бути новішим за архів ДСА, щоб брати його (режим auto)
@@ -3485,6 +3487,72 @@ def _stat(xs, porih):
             'chastka_ponad_porih': round(100 * sum(x > porih for x in xs) / len(xs), 1)}
 
 
+POROHY = '1,10,30,60,100'
+
+
+def rozibraty_porohy(s):
+    """'1,10,30' → [1, 10, 30] (без повторів, за зростанням)."""
+    chastyny = [x.strip() for x in str(s).split(',') if x.strip()]
+    if not chastyny or not all(re.fullmatch(r'[0-9]{1,5}', x) for x in chastyny):
+        sys.exit(f'--porohy «{s}»: потрібні цілі числа днів через кому, напр. {POROHY}')
+    return sorted({int(x) for x in chastyny})
+
+
+def lichba_porohiv(xs, porohy):
+    """[{'porih': 30, 'kilkist': …, 'chastka': …}] — скільки документів надійшло пізніше ніж через N днів."""
+    xs = [x for x in xs if x is not None]
+    return [{'porih': p, 'kilkist': sum(x > p for x in xs), 'chastka': round(100 * sum(x > p for x in xs) / len(xs), 2) if xs else None}
+            for p in porohy]
+
+
+def _vidminok(n, formy):
+    """Форма за числівником: (1, 2–4, 5+)."""
+    return formy[0 if n % 10 == 1 and n % 100 != 11 else 1 if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else 2]
+
+
+def _slovo_dniv(n):
+    """1 → «один день», 14 → «14 днів», 13.5 → «13,5 дня»; числа до десяти — словами, як у тексті висновку."""
+    if n != int(n):
+        return str(n).replace('.', ',') + ' дня'
+    n = int(n)
+    slova = {1: 'один', 2: 'два', 3: 'три', 4: 'чотири', 5: 'п’ять', 6: 'шість', 7: 'сім', 8: 'вісім', 9: 'дев’ять'}
+    return f"{slova.get(n, n)} {_vidminok(n, ('день', 'дні', 'днів'))}"
+
+
+def abzats_zatrymky(sv, inshi, porih, porohy, vid, do, obsiah, z_zakrytymy=False):
+    """Чернетка абзацу для висновку: лише числа вибірки, без оцінки. ПІБ не підставляється — відмінок і написання за списком суддів
+    ставить автор висновку."""
+    def chyslo(n):
+        return f'{n:,}'.replace(',', ' ') if n >= 10000 else str(n)
+
+    def vids(n, z):
+        x = 100 * n / z
+        return f"близько {str(round(x, 1)).replace('.', ',')} %" if 0 < x < 1 else f'близько {round(x)} %'
+
+    def data(s):
+        return f'{s[8:10]}.{s[5:7]}.{s[:4]}'
+
+    def pislia(xs):
+        n = sum(x > porih for x in xs)
+        return f'через понад {_slovo_dniv(porih)} – {chyslo(n)}' + (f' ({vids(n, len(xs))})' if n else '')
+
+    xs, xi = [r['_z'] for r in sv], [r['_z'] for r in inshi]
+    svoiechasno = sum(x <= 1 for x in xs)
+    velyki = [p for p in porohy if p > porih]
+    rish = ('судове рішення', 'судові рішення', 'судових рішень')
+    ukhv = _vidminok(len(xs), ('ухвалене', 'ухвалені', 'ухвалених'))
+    t = (f'До ЄДРСР внесено {chyslo(len(xs))} {_vidminok(len(xs), rish)} судді [ПІБ] ({obsiah}), {ukhv} з {data(vid)} до {data(do)}'
+         + (' (зокрема документи без загального доступу)' if z_zakrytymy else f", до {_vidminok(len(xs), ('якого', 'яких', 'яких'))} відкрито загальний доступ")
+         + f'. Не пізніше наступного дня після ухвалення до ЄДРСР надійшло {chyslo(svoiechasno)} з них'
+         + (f' ({vids(svoiechasno, len(xs))})' if svoiechasno else '') + f', {pislia(xs)}'
+         + ''.join(f', через понад {_slovo_dniv(p)} – {chyslo(sum(x > p for x in xs))}' for p in velyki)
+         + f". Медіанний проміжок між ухваленням рішення та його надходженням до ЄДРСР становив {_slovo_dniv(_stat(xs, porih)['mediana'])}.")
+    if xi:
+        t += (f' За той самий період до ЄДРСР внесено {chyslo(len(xi))} {_vidminok(len(xi), rish)} інших суддів цього суду: {pislia(xi)}, медіанний '
+              f"проміжок – {_slovo_dniv(_stat(xi, porih)['mediana'])}.")
+    return t
+
+
 KROKY = {'misiats': 'Місяць ухвалення', 'pivrichchia': 'Півріччя ухвалення', 'rik': 'Рік ухвалення'}
 
 
@@ -3629,7 +3697,10 @@ def cmd_zatrymka(a):
     if not (a.court or a.court_name):
         sys.exit('Задайте суд (--court або --court-name).')
     if not a.judge:
+        if getattr(a, 'porohy', None):
+            sys.exit('--porohy діє лише з --judge; для суду загалом — --porih.')
         return zatrymka_sudu(a)
+    porohy = rozibraty_porohy(getattr(a, 'porohy', None) or POROHY)
     osnova = re.sub(r'\.(tsv|xlsx)$', '', a.out)
     suddia, a.judge = a.judge, None
     a.out = osnova + '.sud.tsv'
@@ -3760,7 +3831,30 @@ def cmd_zatrymka(a):
     for kv in sorted({(r.get('justice_kind_name') or '', r.get('judgment_form') or '') for r in sv}):
         xs_s = [r['_z'] for r in sv if (r.get('justice_kind_name') or '', r.get('judgment_form') or '') == kv]
         xs_i = [r['_z'] for r in inshi if (r.get('justice_kind_name') or '', r.get('judgment_form') or '') == kv]
-        za_vydom.append({'vyd': kv[0], 'forma': kv[1], 'suddia': _stat(xs_s, p), 'inshi': _stat(xs_i, p)})
+        za_vydom.append({'vyd': kv[0], 'forma': kv[1], 'suddia': _stat(xs_s, p), 'inshi': _stat(xs_i, p),
+                         'porohy_suddia': lichba_porohiv(xs_s, porohy), 'porohy_inshi': lichba_porohiv(xs_i, porohy)})
+    por = {'suddia': lichba_porohiv([r['_z'] for r in sv], porohy), 'inshi': lichba_porohiv([r['_z'] for r in inshi], porohy)}
+    # чернетка абзацу — лише коли особу встановлено однозначно; старий файл попереднього запуску не лишається
+    abz = osnova + '.abzats.txt'
+    if os.path.exists(abz):
+        os.remove(abz)
+    if tsia_neodnoznachna:
+        abz = None
+        uvaga('чернетку абзацу для висновку не створено: особу судді за записами ПІБ не встановлено однозначно')
+    else:
+        vydy = sorted({(r.get('justice_kind_name') or '').lower() for r in sv} - {''}) if getattr(a, 'kind', None) else []
+        formy = sorted({(r.get('judgment_form') or '').lower() for r in sv} - {''}) if getattr(a, 'form', None) else []
+        dodatkovo = [n for n, z in (('справи', getattr(a, 'case', None) or getattr(a, 'case_file', None)), ('категорія', getattr(a, 'cat', None)),
+                                    ('інстанція', getattr(a, 'instance', None))) if z]
+        obsiah = '; '.join((['види: ' + ', '.join(vydy)] if vydy else []) + (['форми: ' + ', '.join(formy)] if formy else [])
+                           + (['також відбір: ' + ', '.join(dodatkovo)] if dodatkovo else [])) or 'усіх видів і форм'
+        daty = sorted(r['adjudication_date'][:10] for r in rows)
+        with open(abz, 'w', encoding='utf-8') as f:
+            f.write(abzats_zatrymky(sv, inshi, p, porohy, (getattr(a, 'date_from', None) or daty[0])[:10], (getattr(a, 'date_to', None) or daty[-1])[:10], obsiah,
+                                    bool(getattr(a, 'include_removed', False))) + '\n\n'
+                    'ПЕРЕД ВИКОРИСТАННЯМ (до висновку не переносити): вписати ПІБ за списком суддів; великі проміжки звірити з текстами '
+                    '(описки в датах, дата повного тексту); це різниця дат ухвалення й надходження, а не встановлена затримка надсилання '
+                    f'і не доказ вини судді; межа даних — надходження до {mezha_d}; джерело й дату даних — лише у звіт.\n')
     tsv = osnova + '.tsv'
     with open(tsv, 'w', encoding='utf-8', newline='') as f:
         w = csv.writer(f, delimiter='\t', lineterminator='\n')
@@ -3821,6 +3915,12 @@ def cmd_zatrymka(a):
             w5.append([x['vyd'], x['forma'], x['suddia'].get('dokumentiv'), x['suddia'].get('mediana'),
                        x['suddia'].get('p90'), x['inshi'].get('dokumentiv'), x['inshi'].get('mediana'),
                        x['inshi'].get('p90')])
+        w7 = wb.create_sheet('Пороги')
+        w7.append(['Вид судочинства', 'Форма', 'Понад, днів', 'Суддя: док.', 'Суддя: %', 'Інші: док.', 'Інші: %'])
+        for vyd_, forma_, s_, i_ in [('усі', 'усі', por['suddia'], por['inshi'])] + [
+                (x['vyd'], x['forma'], x['porohy_suddia'], x['porohy_inshi']) for x in za_vydom]:
+            for a_, b_ in zip(s_, i_):
+                w7.append([vyd_, forma_, a_['porih'], a_['kilkist'], a_['chastka'], b_['kilkist'], b_['chastka']])
         w6 = wb.create_sheet('Джерела')
         w6.append(['Рік', 'Джерело'])
         for y, d_ in sorted((pid_sud.get('dzherela') or {}).items()):
@@ -3848,12 +3948,15 @@ def cmd_zatrymka(a):
     except ImportError:
         xlsx = None
         uvaga('немає openpyxl — Excel не створено (лише TSV)')
-    log(f'→ {tsv} (документи судді за спаданням кількості днів)' + (f', {xlsx}' if xlsx else ''))
+    log('  пороги (понад N дн.: суддя / інші): ' + '; '.join(
+        f"{s_['porih']} — {s_['kilkist']} ({s_['chastka']} %) / {i_['kilkist']}" + (f" ({i_['chastka']} %)" if i_['chastka'] is not None else '')
+        for s_, i_ in zip(por['suddia'], por['inshi'])))
+    log(f'→ {tsv} (документи судді за спаданням кількості днів)' + (f', {xlsx}' if xlsx else '') + (f', {abz} (чернетка абзацу)' if abz else ''))
     # 4.6.0 (№ 19): джерела вибірки суду переносяться в підсумок (раніше поле dzherela порожнє)
     for k_, v_ in (pid_sud.get('mezhi_perevirky') or {}).items():
         if k_ != 'rezhym_dzherela':
             MEZHI.setdefault(k_, v_)
-    write_pidsumok(tsv, 'zatrymka', sorted((pid_sud.get('dzherela') or {}).items()), porih=p, suddia=st_s, inshi=st_i,
+    write_pidsumok(tsv, 'zatrymka', sorted((pid_sud.get('dzherela') or {}).items()), porih=p, porohy=por, abzats=abz, suddia=st_s, inshi=st_i,
                    sud=st_sud, pokaznyk='дні від ухвалення до надходження до реєстру (receipt_date − adjudication_date)',
                    misce=misce, misce_rivnykh=rivni if misce else 0, suddiv=len(rejt), min_dok=a.min_dok,
                    bez_mistsia='неоднозначна ідентифікація' if tsia_neodnoznachna else
@@ -4403,9 +4506,10 @@ def main():
     zt = sp.add_parser('zatrymka', help='дні від ухвалення до надходження до реєстру: суддя на тлі суду; без --judge — суд загалом'); filters(zt)
     zt.add_argument('--krok', choices=('misiats', 'pivrichchia', 'rik'), default='pivrichchia', help='без --judge: крок періодів (типово півріччя)')
     zt.add_argument('--porih', type=int, default=30, help='поріг, днів (частка документів понад нього; типово 30)')
+    zt.add_argument('--porohy', help=f'з --judge: кілька порогів через кому для аркуша «Пороги» й чернетки абзацу (типово {POROHY})')
     zt.add_argument('--top', type=int, default=30, help='скільки документів судді з найбільшою кількістю днів (типово 30)')
     zt.add_argument('--min-dok', type=int, default=20, help='поріг рейтингу: суддям (зокрема шуканому) з меншою кількістю документів місце не обчислюється (типово 20)')
-    zt.add_argument('--out', required=True, help='основа назв: <out>.tsv, <out>.xlsx, <out>.sud.tsv')
+    zt.add_argument('--out', required=True, help='основа назв: <out>.tsv, <out>.xlsx, <out>.sud.tsv; з --judge також <out>.abzats.txt')
     er = sp.add_parser('erdr', help="номери ЄРДР у текстах і пов'язані провадження")
     er.add_argument('--in', dest='inp', help='вибірка (meta); без --in — пошук у покажчику ЄРДР (--nomer чи --case)')
     er.add_argument('--dir', help='тексти вибірки (texts); потрібна з --in')
