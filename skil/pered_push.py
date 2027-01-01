@@ -41,6 +41,10 @@
 самого чату змінював ті самі рядки, напр. номер версії). Коміти інших, що з'явилися в main після нього, перевіряються,
 як і раніше.
 
+1.11 (01.01.2027; реєстр пропозицій, № 578): `--testy` називає пакети з tests/vymohy.txt, яких немає в середовищі, і команду
+встановлення: після невдачі — як можливу причину, після успіху — що частину тестів могло бути пропущено. Сам нічого не встановлює; коди ті самі.
+01.01.2027 у новому чаті без duckdb дев'ять тестів дали код 1, хоча зміни були справні.
+
 1.10 (26.12.2026; реєстр пропозицій, № 475): крок 8. Новий розділ скіла «praktyka-espl» у sdi-tools зупинив би щоденну збірку публічного
 плагіна (зовнішній аудит 26.12.2026, № 6), а до push цього не було видно.
 1.9 (25.12.2026; реєстр пропозицій, № 427): крок версії (patch / minor / major) рахується від main, на якому свої коміти лежать
@@ -325,6 +329,22 @@ def testy_bez_nalashtuvan():
                               capture_output=True, text=True, env=env)
 
 
+def brakuie_paketiv():
+    """1.11 (№ 578): пакети з tests/vymohy.txt, яких немає в Python, що запускає тести; файла немає — []."""
+    f = KORIN / "tests" / "vymohy.txt"
+    if not f.exists():
+        return []
+    pakety = [m[0] for r in f.read_text(encoding="utf-8").splitlines() if (m := re.match(r"[A-Za-z0-9][\w.-]*", r.strip()))]
+    kod = ("import sys\nfrom importlib.metadata import version, PackageNotFoundError\nfor p in sys.argv[1:]:\n"
+           "    try:\n        version(p)\n    except PackageNotFoundError:\n        print(p)\n")
+    # окремим процесом без -I, як і самі тести: пакети з теки користувача (pip install --user) інакше не видно
+    return subprocess.run([sys.executable, "-c", kod, *pakety], cwd=KORIN, capture_output=True, text=True).stdout.split()
+
+
+VSTANOVYTY = ("python3 -m pip install -r tests/vymohy.txt (якщо pip відмовляє через системний Python — "
+              "з ключем --break-system-packages)")
+
+
 def perevirka(testy=False):
     if git("status", "--porcelain"):
         raise Zupynka(1, "У робочій теці є незакомічені зміни — спершу commit.")
@@ -432,9 +452,13 @@ def perevirka(testy=False):
         povidomlennia.append(p8)
     if testy and (KORIN / "tests").is_dir():
         r = testy_bez_nalashtuvan()
+        nemaie = brakuie_paketiv()                        # 1.11
         if r.returncode != 0:
-            raise Zupynka(1, "Офлайн-тести не пройшли:\n" + r.stderr[-3000:])
-        povidomlennia.append("офлайн-тести — OK (без загальних налаштувань git, як на сервері GitHub)")
+            raise Zupynka(1, "Офлайн-тести не пройшли:\n" + r.stderr[-3000:].rstrip()
+                          + (f"\nНемає пакетів із tests/vymohy.txt: {', '.join(nemaie)} — невдача може бути через це, а не через свої зміни. "
+                             f"Встановити окремою командою й повторити: {VSTANOVYTY}" if nemaie else ""))
+        povidomlennia.append("офлайн-тести — OK (без загальних налаштувань git, як на сервері GitHub)"
+                             + (f"; частину могло бути пропущено — немає пакетів: {', '.join(nemaie)}; встановити: {VSTANOVYTY}" if nemaie else ""))
     (KORIN / OK_FAIL).write_text(git("rev-parse", "HEAD").strip() + "\n", encoding="utf-8")
     komity = git("log", "--format=  %h %s", "origin/main..HEAD").rstrip()
     print("\n".join(f"• {p}" for p in povidomlennia))
