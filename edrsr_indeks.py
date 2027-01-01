@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Індекс метаданих ЄДРСР для швидких вибірок: збирання, перевірка, публікація в GitHub Releases.
 
-Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.5.0 (24.12.2026): sudy_prefiksy.parquet — суди за довідниками всіх років частини і
+Автор: В'ячеслав Плескач. Версія 1.0 (12.12.2026). 1.5.1 (01.01.2027): набору ЄДРСР за новий рік ще
+немає (ДСА створює його в перші дні січня) — поточна частина лишається за два попередні роки, в описі — nemaie_naboru; раніше збірка
+зупинялася щодня, доки набір не з'явиться. 1.5.0 (24.12.2026): sudy_prefiksy.parquet — суди за довідниками всіх років частини і
 найчастіший префікс номера справи за кожен рік: edrsr.py courts бере їх з індексу, а не з річного архіву (≈38 с, 828 МБ пам'яті);
 збій цієї таблиці збірки не зупиняє — попередження в описі частини, courts рахує по-старому. 1.4.1 (22.12.2026): «сьогодні» — за Києвом, а не за годинником сервера (UTC). 1.4.0 (21.12.2026; аудит ЄДРСР, рецензія R4, № 54): в описі частини —
 dni_dzherela, дні оприлюднення прямо з річних рядків (до розбиття); не збігаються з розбиттям novi — збірку зупинено. 1.3.0 (20.12.2026; аудит ЄДРСР № 31, залишок): в описі частини — testy_zbiracha
@@ -18,7 +20,8 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
 Індекс — ті самі річні архіви ЄДРСР (сайт ДСА / data.gov.ua), розкладені так, щоб типова вибірка завантажувала
 один-два невеликі файли замість річних архівів по 300–380 МБ. Дві частини:
   * arkhiv   — роки до позаминулого включно (2006 … Р-2), перебудова щотижня;
-  * potochna — минулий і поточний рік (Р-1, Р), перебудова щоночі.
+  * potochna — минулий і поточний рік (Р-1, Р), перебудова щоночі; доки набору за поточний рік немає — Р-2 і Р-1 (рік Р-2
+               до переходу є в обох частинах: архівну з ним збирають щонеділі, а читач бере рік з однієї).
 Файли частини:
   sprava_NNN.parquet  — 128 шардів за ключем справи (md5(ключ)[:8] % 128; ключ — edrsr.case_key), сортування за ключем і датою;
   sud_NN.parquet      — 64 групи судів (court_code % 64), сортування за судом, суддею, датою;
@@ -47,7 +50,7 @@ novi_* ↔ sprava_* від novi_vid), маршрутизацію sud_* і doc_* 
 """
 import argparse, base64, datetime as dt, glob, hashlib, importlib.util, json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-VERSION = '1.5.0'
+VERSION = '1.5.1'
 FORMAT = 1
 SHARDIV, GRUP, DOC_KROK = 128, 64, 500_000
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -75,10 +78,13 @@ def sha256(p):
     return h.hexdigest()
 
 
-def roky_chastyny(ch, roky=None):
+def roky_chastyny(ch, roky=None, local=None):
     y = E.this_year()
     if roky:
         return E.parse_years(roky)
+    if ch == 'potochna' and not local and E.naboru_shche_nemaie(y):
+        log(f'::warning::Набору ЄДРСР за {y} рік ще немає — поточна частина лишається за {y - 2}–{y - 1} роки')
+        return [y - 2, y - 1]
     return list(range(2006, y - 1)) if ch == 'arkhiv' else [y - 1, y]
 
 
@@ -106,7 +112,7 @@ def sudy_roku(con, d, y, shliakh):
 # ---------------------------------------------------------------- build
 def cmd_build(a):
     duckdb = E.need('duckdb')
-    roky = roky_chastyny(a.chastyna, a.roky)
+    roky = roky_chastyny(a.chastyna, a.roky, a.local)
     E.SOURCE = a.dzherelo
     out = os.path.abspath(a.out)
     tmp = os.path.join(os.path.abspath(a.temp or out + '.tmp'), 'chastyny')
@@ -208,6 +214,8 @@ def cmd_build(a):
           'shardiv': SHARDIV, 'grup': GRUP, 'doc_krok': DOC_KROK, 'novi_dni': dni, 'dni_dzherela': sorted(dni_dzherela), 'dzherela': dzherela,
           'kliuch_versiia': E.KLIUCH_VERSIIA,   # 1.1.0 (аудит № 10): k і шарди — за ключем справи версії 2
           'kilkist': kilkist, 'mezhi': mezhi, 'files': files, 'poperedzhennia': list(E.UVAGA), **pokhodzhennia(),
+          # 1.5.1: рік, за який набору ще не було (читач попереджає, що документів цього року не перевірено)
+          'nemaie_naboru': [E.this_year()] if a.chastyna == 'potochna' and not a.roky and E.this_year() not in roky else [],
           'porozhni': porozhni, 'doc_bloky': doc_bloky, 'novi_vid': vid_novi,
           'novi_do': min(max(ostanni_publ), sjogodni.isoformat()) if ostanni_publ else None}
     json.dump(ch, open(os.path.join(out, 'chastyna.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
